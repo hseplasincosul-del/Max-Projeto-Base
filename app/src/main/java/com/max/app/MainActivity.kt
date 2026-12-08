@@ -10,11 +10,13 @@ import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
@@ -25,6 +27,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.InputType
+import android.view.KeyEvent
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -391,6 +394,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         pendingFlow = PendingFlow.NONE
         autoSendWhatsAppPending = false
         autoSendEmailPending = false
+        autoPlaySpotifyPending = false
         mainHandler.removeCallbacksAndMessages(null)
         stopActivityListening()
         MaxBackgroundService.instance?.stopServiceListening()
@@ -578,7 +582,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 fetchWeatherAndLocation()
             }
 
-            // Câmera frontal + selfie / apenas selfie / apenas câmera frontal / câmera traseira / foto
             normalized.contains("câmera frontal") || normalized.contains("camera frontal") -> {
                 val wantsSelfie = normalized.contains("selfie") || normalized.contains("tirar foto") || normalized.contains("tira foto")
                 handleCameraCommand(useFrontCamera = true, capturePhoto = wantsSelfie)
@@ -601,7 +604,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 handleCameraCommand(useFrontCamera = false, capturePhoto = false)
             }
 
-            // Chamadas de vídeo e voz no WhatsApp
             normalized.contains("ligar em vídeo") || normalized.contains("ligar em video") ||
                 normalized.contains("ligação de vídeo") || normalized.contains("ligacao de video") ||
                 normalized.contains("chamada de vídeo") || normalized.contains("chamada de video") ||
@@ -627,8 +629,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startPhoneCall(target)
             }
 
-            // Mensagens especificando WhatsApp ou SMS (ou genérica)
-            normalized.contains("mensagem de whatsapp") || normalized.contains("mensagem no whatsapp") || normalized.contains("mensagem whatsapp") || normalized.contains("whatsapp") && (normalized.contains("enviar") || normalized.contains("mandar")) -> {
+            normalized.contains("mensagem de whatsapp") || normalized.contains("mensagem no whatsapp") || normalized.contains("mensagem whatsapp") || (normalized.contains("whatsapp") && (normalized.contains("enviar") || normalized.contains("mandar"))) -> {
                 draftMsgType = "whatsapp"
                 draftMsgRecipientName = ""
                 draftMsgPhone = ""
@@ -655,7 +656,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speakReply("Para quem você quer enviar a mensagem?")
             }
 
-            // E-mail
             normalized.contains("enviar e-mail") || normalized.contains("enviar email") || normalized.contains("mandar email") || normalized.contains("mandar e-mail") -> {
                 draftEmailTo = ""
                 draftEmailSubject = ""
@@ -664,12 +664,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speakReply("Abrindo o e-mail. Para quem você quer enviar?")
             }
 
-            // Spotify (música ou playlist e artista)
             normalized.contains("spotify") || normalized.startsWith("toca ") || normalized.startsWith("tocar ") || normalized.startsWith("coloca ") || normalized.startsWith("colocar ") -> {
                 playOnSpotify(normalized)
             }
 
-            // Alarmes
             normalized.contains("excluir alarme") || normalized.contains("apagar alarme") || normalized.contains("remover alarme") -> {
                 speakReply("O Android não permite que um aplicativo exclua alarmes do sistema automaticamente. Vou abrir o relógio para você.")
                 openApp("relógio")
@@ -805,27 +803,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         try {
             if (capturePhoto) {
-                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                    if (useFrontCamera) {
-                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
-                        putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
-                    } else {
-                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
-                        putExtra("android.intent.extra.LENS_FACING_BACK", 0)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
-                    }
-                }
                 takePictureLauncher.launch(null)
                 val desc = when {
-                    useFrontCamera && capturePhoto -> "Abrindo a câmera frontal para tirar uma selfie."
-                    useFrontCamera -> "Abrindo a câmera frontal."
-                    capturePhoto -> "Abrindo a câmera traseira para tirar uma foto."
-                    else -> "Abrindo a câmera."
+                    useFrontCamera -> "Abrindo a câmera frontal para tirar uma selfie."
+                    else -> "Abrindo a câmera traseira para tirar uma foto."
                 }
                 speakReply(desc)
-                // Se precisar forçar intent explícito da câmera
-                if (false) startActivity(intent)
             } else {
                 val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                     if (useFrontCamera) {
@@ -914,6 +897,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun dispatchMediaPlayKey() {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val now = SystemClock.uptimeMillis()
+            val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+            val upEvent = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+            audioManager.dispatchMediaKeyEvent(downEvent)
+            audioManager.dispatchMediaKeyEvent(upEvent)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun playOnSpotify(command: String) {
         val isPlaylist = command.contains("playlist")
         val cleaned = command
@@ -936,7 +931,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val artistName = splitParts.getOrNull(1)?.trim().orEmpty()
         val searchQuery = if (artistName.isNotEmpty()) "$itemName $artistName" else itemName
 
-        recordExperience("Buscou no Spotify: ${if (isPlaylist) "playlist" else "música"} '$searchQuery'")
+        recordExperience("Buscou e reproduziu no Spotify: ${if (isPlaylist) "playlist" else "música"} '$searchQuery'")
+        autoPlaySpotifyPending = searchQuery.isNotEmpty()
 
         try {
             val searchIntent = Intent(Intent.ACTION_MAIN).apply {
@@ -949,15 +945,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 )
             }
             startActivity(searchIntent)
+
+            mainHandler.postDelayed({ dispatchMediaPlayKey() }, 1400L)
+            mainHandler.postDelayed({ dispatchMediaPlayKey() }, 2800L)
+            MaxBackgroundService.instance?.let {
+                MaxAccessibilityService.instance?.scheduleSpotifyPlayClick(1200L)
+            }
+
             val reply = when {
-                isPlaylist && artistName.isNotEmpty() -> "Buscando a playlist $itemName de $artistName no Spotify."
-                isPlaylist && itemName.isNotEmpty() -> "Buscando a playlist $itemName no Spotify."
+                isPlaylist && artistName.isNotEmpty() -> "Buscando e tocando a playlist $itemName de $artistName no Spotify."
+                isPlaylist && itemName.isNotEmpty() -> "Buscando e tocando a playlist $itemName no Spotify."
                 artistName.isNotEmpty() -> "Tocando $itemName de $artistName no Spotify."
                 itemName.isNotEmpty() -> "Tocando $itemName no Spotify."
                 else -> "Abrindo o Spotify."
             }
             speakReply(reply)
         } catch (_: Exception) {
+            autoPlaySpotifyPending = false
             openApp("spotify")
         }
     }
@@ -1224,11 +1228,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startActivity(fallback)
             }
 
+            MaxAccessibilityService.instance?.scheduleWhatsAppClick(1200L)
+
             mainHandler.postDelayed({
                 if (autoSendWhatsAppPending && !MaxAccessibilityService.isRunning) {
                     autoSendWhatsAppPending = false
                 }
-            }, 4500L)
+            }, 7500L)
 
             speakReply("Coloquei a mensagem no WhatsApp e vou apertar enviar.")
         } catch (_: Exception) {
@@ -1255,7 +1261,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (autoSendEmailPending && !MaxAccessibilityService.isRunning) {
                     autoSendEmailPending = false
                 }
-            }, 4500L)
+            }, 6500L)
 
             speakReply("Preenchendo o e-mail e tentando apertar enviar.")
         } catch (_: Exception) {
@@ -1444,6 +1450,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         @Volatile
         var autoSendEmailPending: Boolean = false
+
+        @Volatile
+        var autoPlaySpotifyPending: Boolean = false
 
         @Volatile
         private var activeActivity: MainActivity? = null
