@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Max</string>
-    <string name="accessibility_service_description">Permite que o Max toque automaticamente nos botões de envio e chamada no WhatsApp e no e-mail quando você confirmar por voz.</string>
+    <string name="btn_start_service">Iniciar serviço</string>
+    <string name="btn_accessibility_settings">Abrir Acessibilidade</string>
+    <string name="notification_channel_name">Serviço Max</string>
+    <string name="notification_channel_desc">Mantém o serviço do Max em execução</string>
+    <string name="notification_running_text">Serviço em segundo plano ativo</string>
+    <string name="status_service_started">Serviço iniciado</string>
+    <string name="status_error">Falha: %1$s</string>
+    <string name="status_summary">Serviço: %1$s | Acessibilidade: %2$s</string>
 </resources>
