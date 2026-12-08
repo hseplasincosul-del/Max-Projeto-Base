@@ -187,10 +187,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun prefs() = getSharedPreferences("max_assistant_prefs", Context.MODE_PRIVATE)
 
-    private fun getSavedApiKey(): String = prefs().getString("google_api_key", "").orEmpty().trim()
+    private fun getSavedApiKey(): String = prefs()
+        .getString("google_api_key", "")
+        .orEmpty()
+        .replace("\n", "")
+        .replace("\r", "")
+        .trim()
 
     private fun saveApiKey(key: String) {
-        prefs().edit().putString("google_api_key", key.trim()).apply()
+        val cleaned = key.replace("\n", "").replace("\r", "").trim()
+        prefs().edit().putString("google_api_key", cleaned).apply()
     }
 
     private fun showApiKeyDialog() {
@@ -201,7 +207,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val input = EditText(this).apply {
             setText(getSavedApiKey())
-            hint = "Cole sua chave API do Google"
+            hint = "Cole sua chave API do Google (AIza...)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             setPadding(36, 24, 36, 24)
         }
@@ -664,73 +670,93 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun askGemini(userMessage: String, apiKey: String) {
         tvSpokenSubtitle.text = "Pensando..."
         ioExecutor.execute {
-            try {
-                val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${Uri.encode(apiKey)}")
-                val contents = JSONArray()
+            val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+            var lastErrorMessage = "Erro ao conectar com a API do Google."
 
-                for ((role, text) in conversationHistory.takeLast(8)) {
+            for (model in models) {
+                try {
+                    val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    val contents = JSONArray()
+
+                    for ((role, text) in conversationHistory.takeLast(8)) {
+                        contents.put(
+                            JSONObject()
+                                .put("role", role)
+                                .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                        )
+                    }
                     contents.put(
                         JSONObject()
-                            .put("role", role)
-                            .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
                     )
-                }
-                contents.put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
-                )
 
-                val payload = JSONObject()
-                    .put(
-                        "systemInstruction",
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().put(
-                                    "text",
-                                    "Você é o Max, assistente virtual pessoal de Maxwell. Responda em português do Brasil de forma natural, direta e clara, sem formatação longa, ideal para ser falada em voz alta."
+                    val payload = JSONObject()
+                        .put(
+                            "systemInstruction",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "text",
+                                        "Você é o Max, assistente virtual pessoal de Maxwell. Responda em português do Brasil de forma natural, direta e clara, sem formatação longa, ideal para ser falada em voz alta."
+                                    )
                                 )
                             )
                         )
-                    )
-                    .put("contents", contents)
+                        .put("contents", contents)
 
-                val conn = (endpoint.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 12000
-                    readTimeout = 20000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 15000
+                        readTimeout = 25000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        setRequestProperty("x-goog-api-key", apiKey)
+                    }
+
+                    conn.outputStream.use { os ->
+                        os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                    }
+
+                    val responseCode = conn.responseCode
+                    val rawBody = if (responseCode in 200..299) {
+                        conn.inputStream.bufferedReader().use { it.readText() }
+                    } else {
+                        conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    }
+                    conn.disconnect()
+
+                    if (responseCode in 200..299) {
+                        val replyText = extractGeminiText(rawBody) ?: "Não consegui gerar resposta agora."
+                        conversationHistory.add("user" to userMessage)
+                        conversationHistory.add("model" to replyText)
+                        mainHandler.post { speakReply(replyText) }
+                        return@execute
+                    } else {
+                        val googleMsg = parseGoogleErrorMessage(rawBody)
+                        lastErrorMessage = "Erro $responseCode na API do Google: $googleMsg"
+                        if (responseCode == 400 || responseCode == 401 || responseCode == 403 || responseCode == 429) {
+                            break
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastErrorMessage = "Falha de rede com a API do Google: ${e.localizedMessage ?: "sem conexão"}"
                 }
-
-                conn.outputStream.use { os ->
-                    os.write(payload.toString().toByteArray(Charsets.UTF_8))
-                }
-
-                val responseCode = conn.responseCode
-                val rawBody = if (responseCode in 200..299) {
-                    conn.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                }
-                conn.disconnect()
-
-                val replyText = if (responseCode in 200..299) {
-                    extractGeminiText(rawBody) ?: "Não consegui gerar resposta agora."
-                } else {
-                    "Erro na chave ou conexão com a API do Google."
-                }
-
-                if (responseCode in 200..299) {
-                    conversationHistory.add("user" to userMessage)
-                    conversationHistory.add("model" to replyText)
-                }
-
-                mainHandler.post { speakReply(replyText) }
-            } catch (_: Exception) {
-                mainHandler.post { speakReply("Falha de conexão ao falar com a API do Google.") }
             }
+
+            mainHandler.post { speakReply(lastErrorMessage) }
+        }
+    }
+
+    private fun parseGoogleErrorMessage(rawBody: String): String {
+        if (rawBody.isBlank()) return "resposta vazia"
+        return try {
+            val err = JSONObject(rawBody).optJSONObject("error")
+            val msg = err?.optString("message", "").orEmpty()
+            msg.ifBlank { rawBody.take(140) }
+        } catch (_: Exception) {
+            rawBody.take(140)
         }
     }
 
