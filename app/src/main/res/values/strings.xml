@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Max</string>
+    <string name="max_accessibility_description">Permite ao Max tocar nos botões de enviar e iniciar chamadas automaticamente após a sua confirmação.</string>
+</resources>
