@@ -5,7 +5,6 @@
     android:background="#0A0612"
     android:padding="16dp">
 
-    <!-- Engrenagem discreta de configuração -->
     <TextView
         android:id="@+id/btnSettings"
         android:layout_width="44dp"
@@ -17,32 +16,28 @@
         android:textColor="#4A5568"
         android:textSize="22sp" />
 
-    <!-- CONTAINER DO PORTAL MÍSTICO -->
     <FrameLayout
         android:id="@+id/portalContainer"
         android:layout_width="320dp"
         android:layout_height="320dp"
         android:layout_centerInParent="true">
 
-        <!-- Fundo do Portal e Anéis Externos (Giro Horário) -->
         <ImageView
             android:id="@+id/ringOuter"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:src="@drawable/sci_fi_portal"
-            android:scaleType="fitCenter" />
+            android:scaleType="fitCenter"
+            android:src="@drawable/sci_fi_portal" />
 
-        <!-- Anel Interno em Giro Anti-Horário -->
         <ImageView
             android:id="@+id/ringInner"
             android:layout_width="230dp"
             android:layout_height="230dp"
             android:layout_gravity="center"
-            android:src="@drawable/sci_fi_portal"
+            android:alpha="0.75"
             android:scaleType="fitCenter"
-            android:alpha="0.75" />
+            android:src="@drawable/sci_fi_portal" />
 
-        <!-- Núcleo de Energia Brilhante / Orbe Central Pulsante -->
         <View
             android:id="@+id/viewOrb"
             android:layout_width="100dp"
@@ -50,18 +45,16 @@
             android:layout_gravity="center"
             android:background="@drawable/orb_glow" />
 
-        <!-- Aura de Brilho Extra no Centro -->
         <View
             android:id="@+id/orbGlowPulse"
             android:layout_width="140dp"
             android:layout_height="140dp"
             android:layout_gravity="center"
-            android:background="@drawable/orb_glow"
-            android:alpha="0.25" />
+            android:alpha="0.25"
+            android:background="@drawable/orb_glow" />
 
     </FrameLayout>
 
-    <!-- Legenda da fala / Status -->
     <TextView
         android:id="@+id/tvStatus"
         android:layout_width="match_parent"
@@ -75,7 +68,6 @@
         android:textColor="#8BE9FD"
         android:textSize="16sp" />
 
-    <!-- Painel de configurações (oculto) -->
     <LinearLayout
         android:id="@+id/panelSettings"
         android:layout_width="match_parent"
