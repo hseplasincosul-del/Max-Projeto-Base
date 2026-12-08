@@ -19,51 +19,75 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!MainActivity.autoSendWhatsAppPending) return
+        if (!MainActivity.autoSendWhatsAppPending && !MainActivity.autoSendEmailPending) return
 
         val pkg = event?.packageName?.toString().orEmpty()
-        if (pkg.isNotEmpty() && pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") {
+        if (MainActivity.autoSendWhatsAppPending) {
+            if (pkg.isNotEmpty() && pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") {
+                return
+            }
+            tryClickSendButton(isEmail = false)
             return
         }
 
-        tryClickWhatsAppSendButton()
+        if (MainActivity.autoSendEmailPending) {
+            tryClickSendButton(isEmail = true)
+        }
     }
 
-    private fun tryClickWhatsAppSendButton(): Boolean {
-        if (!MainActivity.autoSendWhatsAppPending) return false
+    private fun tryClickSendButton(isEmail: Boolean): Boolean {
+        val pendingActive = if (isEmail) MainActivity.autoSendEmailPending else MainActivity.autoSendWhatsAppPending
+        if (!pendingActive) return false
 
         val root = rootInActiveWindow ?: return false
-        val targetNode = findSendButtonNode(root)
+        val targetNode = findSendButtonNode(root, isEmail)
         if (targetNode != null) {
             val clicked = performClickOnNode(targetNode)
             if (clicked) {
-                MainActivity.autoSendWhatsAppPending = false
+                if (isEmail) {
+                    MainActivity.autoSendEmailPending = false
+                } else {
+                    MainActivity.autoSendWhatsAppPending = false
+                }
                 clickAttempts = 0
                 return true
             }
         }
 
         clickAttempts++
-        if (clickAttempts <= 8) {
+        if (clickAttempts <= 10) {
             handler.postDelayed({
-                if (MainActivity.autoSendWhatsAppPending) {
-                    tryClickWhatsAppSendButton()
+                val stillPending = if (isEmail) MainActivity.autoSendEmailPending else MainActivity.autoSendWhatsAppPending
+                if (stillPending) {
+                    tryClickSendButton(isEmail)
                 }
-            }, 350L)
+            }, 400L)
         } else {
-            MainActivity.autoSendWhatsAppPending = false
+            if (isEmail) {
+                MainActivity.autoSendEmailPending = false
+            } else {
+                MainActivity.autoSendWhatsAppPending = false
+            }
             clickAttempts = 0
         }
         return false
     }
 
-    private fun findSendButtonNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val knownIds = listOf(
-            "com.whatsapp:id/send",
-            "com.whatsapp:id/send_btn",
-            "com.whatsapp.w4b:id/send",
-            "com.whatsapp.w4b:id/send_btn"
-        )
+    private fun findSendButtonNode(root: AccessibilityNodeInfo, isEmail: Boolean): AccessibilityNodeInfo? {
+        val knownIds = if (isEmail) {
+            listOf(
+                "com.google.android.gm:id/send",
+                "com.google.android.gm:id/action_send"
+            )
+        } else {
+            listOf(
+                "com.whatsapp:id/send",
+                "com.whatsapp:id/send_btn",
+                "com.whatsapp.w4b:id/send",
+                "com.whatsapp.w4b:id/send_btn"
+            )
+        }
+
         for (id in knownIds) {
             val found = root.findAccessibilityNodeInfosByViewId(id)
             val clickable = found?.firstOrNull { it.isEnabled && (it.isClickable || it.parent?.isClickable == true) }
@@ -81,6 +105,8 @@ class MaxAccessibilityService : AccessibilityService() {
         val isSendLabel = desc == "enviar" ||
             desc == "send" ||
             desc.contains("enviar mensagem") ||
+            desc.contains("enviar e-mail") ||
+            desc.contains("enviar email") ||
             text == "enviar" ||
             text == "send"
 
@@ -121,12 +147,14 @@ class MaxAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         MainActivity.autoSendWhatsAppPending = false
+        MainActivity.autoSendEmailPending = false
         clickAttempts = 0
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
         MainActivity.autoSendWhatsAppPending = false
+        MainActivity.autoSendEmailPending = false
         clickAttempts = 0
         return super.onUnbind(intent)
     }
@@ -134,6 +162,7 @@ class MaxAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         isRunning = false
         MainActivity.autoSendWhatsAppPending = false
+        MainActivity.autoSendEmailPending = false
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -141,11 +170,5 @@ class MaxAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         var isRunning: Boolean = false
-
-        fun triggerAutoSendNow(service: AccessibilityService?): Boolean {
-            val maxAcc = service as? MaxAccessibilityService ?: return false
-            maxAcc.clickAttempts = 0
-            return maxAcc.tryClickWhatsAppSendButton()
-        }
     }
 }
