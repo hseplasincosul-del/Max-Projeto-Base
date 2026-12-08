@@ -1,219 +1,148 @@
 package com.max.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import java.text.Normalizer
-import java.util.Locale
 
 class MaxAccessibilityService : AccessibilityService() {
 
+    enum class PendingAction {
+        WHATSAPP_SEND,
+        WHATSAPP_CALL,
+        WHATSAPP_VIDEO_CALL,
+        EMAIL_SEND
+    }
+
     companion object {
-        enum class PendingAction {
-            NONE,
-            WHATSAPP_SEND,
-            EMAIL_SEND,
-            WHATSAPP_CALL,
-            WHATSAPP_VIDEO_CALL
-        }
+        @Volatile
+        private var currentAction: PendingAction? = null
 
         @Volatile
-        var pendingAction: PendingAction = PendingAction.NONE
+        private var armedAtMs: Long = 0L
 
-        @Volatile
-        var pendingExpiresAtMs: Long = 0L
-
-        fun armAction(action: PendingAction, ttlMs: Long = 12000L) {
-            pendingAction = action
-            pendingExpiresAtMs = System.currentTimeMillis() + ttlMs
+        fun armAction(action: PendingAction) {
+            currentAction = action
+            armedAtMs = System.currentTimeMillis()
         }
 
         fun clearAction() {
-            pendingAction = PendingAction.NONE
-            pendingExpiresAtMs = 0L
+            currentAction = null
+            armedAtMs = 0L
+        }
+
+        fun getActiveAction(maxAgeMs: Long = 20000L): PendingAction? {
+            val act = currentAction ?: return null
+            if (System.currentTimeMillis() - armedAtMs > maxAgeMs) {
+                currentAction = null
+                armedAtMs = 0L
+                return null
+            }
+            return act
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var isExecutingClick = false
+    private var isProcessing = false
 
-    private fun normalize(text: String?): String {
-        if (text.isNullOrBlank()) return ""
-        val noAccents = Normalizer.normalize(text, Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        return noAccents.lowercase(Locale("pt", "BR")).trim()
+    override fun onServiceConnected() {
+        super.onServiceConnected()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val action = pendingAction
-        if (action == PendingAction.NONE) return
-
-        if (System.currentTimeMillis() > pendingExpiresAtMs) {
-            clearAction()
-            return
-        }
-
-        if (isExecutingClick) return
-
-        val eventType = event?.eventType ?: return
-        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            eventType != AccessibilityEvent.TYPE_VIEW_FOCUSED
-        ) {
-            return
-        }
-
-        isExecutingClick = true
-        handler.postDelayed({
-            try {
-                attemptClickForPendingAction()
-            } finally {
-                isExecutingClick = false
-            }
-        }, 450L)
-    }
-
-    private fun attemptClickForPendingAction() {
-        val action = pendingAction
-        if (action == PendingAction.NONE || System.currentTimeMillis() > pendingExpiresAtMs) {
-            clearAction()
-            return
-        }
+        val action = getActiveAction() ?: return
+        if (isProcessing) return
 
         val root = rootInActiveWindow ?: return
-        val clicked = when (action) {
-            PendingAction.WHATSAPP_SEND -> clickWhatsAppSendButton(root)
-            PendingAction.EMAIL_SEND -> clickEmailSendButton(root)
-            PendingAction.WHATSAPP_CALL -> clickWhatsAppCallButton(root, video = false)
-            PendingAction.WHATSAPP_VIDEO_CALL -> clickWhatsAppCallButton(root, video = true)
-            PendingAction.NONE -> false
-        }
+        isProcessing = true
 
-        if (clicked) {
-            clearAction()
-        }
+        handler.postDelayed({
+            try {
+                when (action) {
+                    PendingAction.WHATSAPP_SEND -> {
+                        if (clickByKeywords(root, listOf("enviar", "send"))) {
+                            clearAction()
+                        }
+                    }
+                    PendingAction.WHATSAPP_VIDEO_CALL -> {
+                        if (clickByKeywords(root, listOf("chamada de vídeo", "video call", "vídeo"))) {
+                            clearAction()
+                        }
+                    }
+                    PendingAction.WHATSAPP_CALL -> {
+                        if (clickByKeywords(root, listOf("chamada de voz", "voice call", "ligar", "chamada"))) {
+                            clearAction()
+                        }
+                    }
+                    PendingAction.EMAIL_SEND -> {
+                        if (clickByKeywords(root, listOf("enviar", "send"))) {
+                            clearAction()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                root.recycle()
+                isProcessing = false
+            }
+        }, 700L)
     }
 
-    private fun clickWhatsAppSendButton(root: AccessibilityNodeInfo): Boolean {
-        val targetLabels = listOf("enviar", "send", "enviar mensagem", "send message")
-        val found = findClickableNodeByLabels(root, targetLabels)
-        if (found != null && performClickOnNode(found)) {
-            return true
-        }
+    private fun clickByKeywords(root: AccessibilityNodeInfo, keywords: List<String>): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
 
-        val editBox = findFirstEditText(root)
-        if (editBox != null) {
-            val parent = editBox.parent
-            if (parent != null) {
-                val siblingButton = findClickableButtonAfter(parent, editBox)
-                if (siblingButton != null && performClickOnNode(siblingButton)) {
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            val matches = keywords.any { kw -> desc.contains(kw) || text.contains(kw) }
+
+            if (matches) {
+                if (node.isClickable) {
+                    val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (clicked) return true
+                }
+                var parent = node.parent
+                while (parent != null) {
+                    if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                    parent = parent.parent
+                }
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty) {
+                    tapAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
                     return true
                 }
+            }
+
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
             }
         }
         return false
     }
 
-    private fun clickEmailSendButton(root: AccessibilityNodeInfo): Boolean {
-        val targetLabels = listOf("enviar", "send", "enviar e-mail", "enviar email", "send email")
-        val found = findClickableNodeByLabels(root, targetLabels)
-        return found != null && performClickOnNode(found)
+    private fun tapAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 
-    private fun clickWhatsAppCallButton(root: AccessibilityNodeInfo, video: Boolean): Boolean {
-        val targetLabels = if (video) {
-            listOf("chamada de video", "chamada de vídeo", "ligacao de video", "video call", "video")
-        } else {
-            listOf("chamada de voz", "ligacao", "ligar", "voice call", "call", "chamada")
-        }
-        val found = findClickableNodeByLabels(root, targetLabels)
-        return found != null && performClickOnNode(found)
+    override fun onInterrupt() {
+        clearAction()
     }
 
-    private fun findClickableNodeByLabels(
-        root: AccessibilityNodeInfo,
-        labels: List<String>
-    ): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            val textNorm = normalize(node.text?.toString())
-            val descNorm = normalize(node.contentDescription?.toString())
-
-            val matches = labels.any { label ->
-                textNorm == label || descNorm == label ||
-                    (textNorm.isNotEmpty() && textNorm.contains(label)) ||
-                    (descNorm.isNotEmpty() && descNorm.contains(label))
-            }
-
-            if (matches) {
-                val clickable = ascendToClickable(node)
-                if (clickable != null) return clickable
-            }
-
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return null
+    override fun onDestroy() {
+        clearAction()
+        super.onDestroy()
     }
-
-    private fun ascendToClickable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        var current = node
-        var depth = 0
-        while (current != null && depth < 5) {
-            if (current.isClickable && current.isEnabled) {
-                return current
-            }
-            current = current.parent
-            depth++
-        }
-        return null
-    }
-
-    private fun findFirstEditText(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            if (node.isEditable) return node
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return null
-    }
-
-    private fun findClickableButtonAfter(
-        container: AccessibilityNodeInfo,
-        anchor: AccessibilityNodeInfo
-    ): AccessibilityNodeInfo? {
-        var passedAnchor = false
-        for (i in 0 until container.childCount) {
-            val child = container.getChild(i) ?: continue
-            if (child == anchor) {
-                passedAnchor = true
-                continue
-            }
-            if (passedAnchor) {
-                val clickable = ascendToClickable(child)
-                if (clickable != null) return clickable
-            }
-        }
-        return null
-    }
-
-    private fun performClickOnNode(node: AccessibilityNodeInfo): Boolean {
-        return try {
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    override fun onInterrupt() {}
 }
