@@ -21,7 +21,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Preparar chave de assinatura (.jks) se configurada
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > app/max-release-key.jks
+
       - name: Compilar APK de debug com Gradle
+        env:
+          KEYSTORE_PATH: max-release-key.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
