@@ -30,6 +30,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,6 +54,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var isListeningEnabled = true
     private var isRecognizing = false
     private var isBusyRequest = false
+    private var handledCurrentUtterance = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val requestRecordAudioCode = 101
@@ -82,7 +84,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             etApiKey?.setText(savedKey)
         }
 
-        // Abre ou esconde o painel de configurações ao tocar na engrenagem
         btnSettings.setOnClickListener {
             panelSettings.visibility = if (panelSettings.visibility == View.VISIBLE) {
                 View.GONE
@@ -91,7 +92,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // Tocar direto na orbe também pausa ou retoma a escuta
         viewOrb.setOnClickListener {
             toggleListeningState()
         }
@@ -142,13 +142,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             viewOrb.alpha = 1.0f
             idleAnimator?.resume()
             tvStatus.text = "Ouvindo..."
-            scheduleNextListen(250L)
+            scheduleNextListen(180L)
         }
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
+            tts?.setSpeechRate(1.08f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
@@ -160,7 +161,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     isSpeaking = false
                     if (isListeningEnabled && !isBusyRequest) {
                         runOnUiThread { tvStatus.text = "Ouvindo..." }
-                        scheduleNextListen(500L)
+                        scheduleNextListen(250L)
                     }
                 }
 
@@ -168,7 +169,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onError(utteranceId: String?) {
                     isSpeaking = false
                     if (isListeningEnabled && !isBusyRequest) {
-                        scheduleNextListen(600L)
+                        scheduleNextListen(350L)
                     }
                 }
             })
@@ -196,7 +197,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             )
         } else {
             initSpeechRecognizer()
-            scheduleNextListen(400L)
+            scheduleNextListen(250L)
         }
     }
 
@@ -209,7 +210,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (requestCode == requestRecordAudioCode) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 initSpeechRecognizer()
-                scheduleNextListen(400L)
+                scheduleNextListen(250L)
             } else {
                 isListeningEnabled = false
                 btnToggleListen.text = "Retomar escuta"
@@ -229,6 +230,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     isRecognizing = true
+                    handledCurrentUtterance = false
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -251,12 +253,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onError(error: Int) {
                     isRecognizing = false
-                    if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                    viewOrb.scaleX = 1.0f
+                    viewOrb.scaleY = 1.0f
+                    if (isListeningEnabled && !isSpeaking && !isBusyRequest && !handledCurrentUtterance) {
                         val delay = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1200L
-                            else -> 900L
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 200L
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
+                            else -> 550L
                         }
                         scheduleNextListen(delay)
                     }
@@ -264,24 +268,56 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onResults(results: Bundle?) {
                     isRecognizing = false
-                    val spokenText = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                        .trim()
+                    viewOrb.scaleX = 1.0f
+                    viewOrb.scaleY = 1.0f
+                    if (handledCurrentUtterance) return
 
-                    if (spokenText.isNotBlank()) {
-                        handleSpokenInput(spokenText)
+                    val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                    val bestMatch = pickBestCandidate(candidates)
+
+                    if (bestMatch.isNotBlank()) {
+                        handledCurrentUtterance = true
+                        handleSpokenInput(bestMatch)
                     } else if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-                        scheduleNextListen(400L)
+                        scheduleNextListen(200L)
                     }
                 }
 
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                    val partialText = partials.firstOrNull()?.trim().orEmpty()
+                    if (partialText.isNotBlank() && !isSpeaking && !isBusyRequest) {
+                        val normalized = normalizeText(partialText)
+                        if (hasWakeWord(normalized)) {
+                            runOnUiThread { tvStatus.text = partialText }
+                        }
+                    }
+                }
 
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
         }
+    }
+
+    private fun pickBestCandidate(candidates: List<String>): String {
+        if (candidates.isEmpty()) return ""
+        for (item in candidates) {
+            val trimmed = item.trim()
+            if (trimmed.isNotBlank() && hasWakeWord(normalizeText(trimmed))) {
+                return trimmed
+            }
+        }
+        return candidates.first().trim()
+    }
+
+    private fun normalizeText(text: String): String {
+        val noAccents = Normalizer.normalize(text, Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return noAccents.lowercase(ptBrLocale).trim()
+    }
+
+    private fun hasWakeWord(normalizedText: String): Boolean {
+        return Regex("\\b(max|macks|maks)\\b").containsMatchIn(normalizedText)
     }
 
     private fun scheduleNextListen(delayMs: Long) {
@@ -301,15 +337,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
             }
 
             try {
                 isRecognizing = true
+                handledCurrentUtterance = false
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
                 isRecognizing = false
-                scheduleNextListen(1000L)
+                scheduleNextListen(700L)
             }
         }, delayMs)
     }
@@ -325,26 +365,25 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun handleSpokenInput(spokenText: String) {
-        val lower = spokenText.lowercase(ptBrLocale)
-        val hasMaxWake = lower.contains("max")
+        val normalized = normalizeText(spokenText)
 
-        if (!hasMaxWake) {
+        if (!hasWakeWord(normalized)) {
             if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-                scheduleNextListen(300L)
+                scheduleNextListen(180L)
             }
             return
         }
 
         val greetingPrefix = when {
-            lower.contains("bom dia") -> "Bom dia! "
-            lower.contains("boa tarde") -> "Boa tarde! "
-            lower.contains("boa noite") -> "Boa noite! "
+            normalized.contains("bom dia") -> "Bom dia! "
+            normalized.contains("boa tarde") -> "Boa tarde! "
+            normalized.contains("boa noite") -> "Boa noite! "
             else -> ""
         }
 
         val commandOnly = spokenText
-            .replace(Regex("(?i)\\b(bom dia|boa tarde|boa noite),?\\s*max\\b"), "")
-            .replace(Regex("(?i)\\bmax\\b"), "")
+            .replace(Regex("(?iu)\\b(bom dia|boa tarde|boa noite),?\\s*(max|macks|maks)\\b"), "")
+            .replace(Regex("(?iu)\\b(max|macks|maks)\\b"), "")
             .trim(',', ' ', '.', '?', '!')
 
         if (commandOnly.isBlank()) {
@@ -369,12 +408,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         isBusyRequest = true
         stopContinuousListening()
-        tvStatus.text = "Pensando..."
+        tvStatus.text = commandOnly
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
 
     private fun handleLocalCommand(command: String, greetingPrefix: String): Boolean {
-        val cmdLower = command.lowercase(ptBrLocale)
+        val cmdLower = normalizeText(command)
 
         if (cmdLower.contains("que horas") || cmdLower == "horas" || cmdLower == "hora") {
             val horaFormatada = SimpleDateFormat("HH:mm", ptBrLocale).format(Date())
@@ -401,19 +440,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     doOutput = true
-                    connectTimeout = 15000
-                    readTimeout = 25000
+                    connectTimeout = 8000
+                    readTimeout = 15000
                 }
 
                 val bodyJson = JSONObject().apply {
+                    put("systemInstruction", JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put(
+                                    "text",
+                                    "Você é o Max, um assistente de voz em português do Brasil. Responda de forma muito direta, objetiva e natural, em no máximo 1 a 2 frases curtas, sem markdown, asteriscos ou emojis."
+                                )
+                            })
+                        })
+                    })
                     put("contents", JSONArray().apply {
                         put(JSONObject().apply {
                             put("parts", JSONArray().apply {
                                 put(JSONObject().apply {
-                                    put(
-                                        "text",
-                                        "Você é o Max, um assistente de voz em português do Brasil. Responda de forma clara, direta e natural, sem formatação excessiva: $prompt"
-                                    )
+                                    put("text", prompt)
                                 })
                             })
                         })
@@ -433,7 +479,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (code !in 200..299) {
                     runOnUiThread {
                         isBusyRequest = false
-                        speakAndShow("${greetingPrefix}Não consegui falar com o Gemini (código $code).")
+                        speakAndShow("${greetingPrefix}Falha na API ($code).")
                     }
                     return@Thread
                 }
@@ -447,9 +493,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ?.optJSONObject(0)
                     ?.optString("text")
                     .orEmpty()
+                    .replace(Regex("[*#_`]+"), "")
                     .trim()
 
-                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta do modelo."
+                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta."
 
                 runOnUiThread {
                     isBusyRequest = false
@@ -471,7 +518,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             stopContinuousListening()
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
         } else if (isListeningEnabled && !isBusyRequest) {
-            scheduleNextListen(500L)
+            scheduleNextListen(250L)
         }
     }
 
@@ -483,7 +530,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-            scheduleNextListen(350L)
+            scheduleNextListen(250L)
         }
     }
 
