@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<radialGradient xmlns:android="http://schemas.android.com/apk/res/android"
-    android:gradientRadius="120dp"
-    android:centerX="50%"
-    android:centerY="50%"
-    android:startColor="#00F0FF"
-    android:centerColor="#D900FF"
-    android:endColor="#FF3C00">
-</radialGradient>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <gradient
+        android:type="radial"
+        android:gradientRadius="120dp"
+        android:centerX="50%"
+        android:centerY="50%"
+        android:startColor="#00F0FF"
+        android:centerColor="#D900FF"
+        android:endColor="#FF3C00" />
+</shape>
