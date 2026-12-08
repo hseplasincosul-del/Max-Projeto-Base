@@ -521,4 +521,76 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         isBusyRequest = false
                         speakAndShow("${greetingPrefix}Falha na API ($code).")
                     }
-                    return@
+                    return@Thread
+                }
+
+                val json = JSONObject(responseText)
+                val answer = json
+                    .optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+                    .replace(Regex("[*#_`]+"), "")
+                    .trim()
+
+                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta."
+
+                runOnUiThread {
+                    isBusyRequest = false
+                    speakAndShow(finalText)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    isBusyRequest = false
+                    speakAndShow("${greetingPrefix}Erro de rede: ${e.localizedMessage ?: "falha na conexão"}")
+                }
+            }
+        }.start()
+    }
+
+    private fun speakAndShow(text: String) {
+        tvStatus.text = text
+        if (isTtsReady) {
+            isSpeaking = true
+            stopContinuousListening()
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
+        } else if (isListeningEnabled && !isBusyRequest) {
+            scheduleNextListen(250L)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopContinuousListening()
+        rotateOuterAnimator?.pause()
+        rotateInnerAnimator?.pause()
+        pulseAnimator?.pause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isListeningEnabled) {
+            rotateOuterAnimator?.resume()
+            rotateInnerAnimator?.resume()
+            pulseAnimator?.resume()
+            if (!isSpeaking && !isBusyRequest) {
+                scheduleNextListen(250L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        rotateOuterAnimator?.cancel()
+        rotateInnerAnimator?.cancel()
+        pulseAnimator?.cancel()
+        stopContinuousListening()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
