@@ -3,6 +3,13 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def keystoreFilePath = System.getenv("KEYSTORE_PATH") ?: "max-release-key.jks"
+def keystoreFile = file(keystoreFilePath)
+def hasReleaseKeystore = keystoreFile.exists() &&
+        System.getenv("KEYSTORE_PASSWORD") != null &&
+        System.getenv("KEY_ALIAS") != null &&
+        System.getenv("KEY_PASSWORD") != null
+
 android {
     namespace 'com.max.app'
     compileSdk 34
@@ -15,13 +22,30 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile keystoreFile
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
         }
         debug {
             minifyEnabled false
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
