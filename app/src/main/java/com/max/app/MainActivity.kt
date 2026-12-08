@@ -5,6 +5,8 @@ import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
@@ -45,13 +47,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private enum class PendingFlow {
         NONE,
-        MSG_TYPE,
         MSG_RECIPIENT,
         MSG_BODY,
         MSG_CONFIRM,
         EMAIL_RECIPIENT,
         EMAIL_SUBJECT,
-        EMAIL_BODY
+        EMAIL_BODY,
+        EMAIL_CONFIRM,
+        WA_CALL_CONTACT
     }
 
     private lateinit var btnApiKey: ImageButton
@@ -69,9 +72,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var draftMsgRecipientName: String = ""
     private var draftMsgPhone: String = ""
     private var draftMsgText: String = ""
+
     private var draftEmailTo: String = ""
     private var draftEmailSubject: String = ""
     private var draftEmailBody: String = ""
+
+    private var pendingWaVideoCall: Boolean = false
+    private var pendingSelfieCapture: Boolean = false
 
     private val conversationHistory = mutableListOf<Pair<String, String>>()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -105,10 +112,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val takePictureLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
+        val wasSelfie = pendingSelfieCapture
+        pendingSelfieCapture = false
         if (bitmap != null) {
-            speakReply("Foto tirada, Maxwell.")
+            recordExperience(if (wasSelfie) "Tirou uma selfie com a câmera frontal" else "Tirou uma foto com a câmera")
+            speakReply(if (wasSelfie) "Selfie tirada, Maxwell." else "Foto tirada, Maxwell.")
         } else {
-            speakReply("Nenhuma foto foi tirada.")
+            speakReply(if (wasSelfie) "Nenhuma selfie foi tirada." else "Nenhuma foto foi tirada.")
         }
     }
 
@@ -219,6 +229,60 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs().edit().putString("google_api_key", cleaned).apply()
     }
 
+    private fun recordExperience(eventSummary: String) {
+        val stamp = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date())
+        val existingRaw = prefs().getString("learned_experiences", "[]").orEmpty()
+        val arr = try {
+            JSONArray(existingRaw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        arr.put("$stamp: $eventSummary")
+        val trimmed = JSONArray()
+        val startIdx = maxOf(0, arr.length() - 25)
+        for (i in startIdx until arr.length()) {
+            trimmed.put(arr.optString(i))
+        }
+        prefs().edit().putString("learned_experiences", trimmed.toString()).apply()
+    }
+
+    private fun recordContactPreference(name: String, channel: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val prefsMap = try {
+            JSONObject(prefs().getString("contact_prefs", "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        prefsMap.put(cleanName.lowercase(Locale("pt", "BR")), channel)
+        prefs().edit().putString("contact_prefs", prefsMap.toString()).apply()
+    }
+
+    private fun getLearnedContextSummary(): String {
+        val experiences = try {
+            val arr = JSONArray(prefs().getString("learned_experiences", "[]").orEmpty())
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }.takeLast(8)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val contactPrefs = try {
+            val obj = JSONObject(prefs().getString("contact_prefs", "{}").orEmpty())
+            val keys = obj.keys()
+            val items = mutableListOf<String>()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                items.add("$k -> ${obj.optString(k)}")
+            }
+            items.takeLast(8)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val parts = mutableListOf<String>()
+        if (contactPrefs.isNotEmpty()) parts.add("Preferências aprendidas: ${contactPrefs.joinToString("; ")}")
+        if (experiences.isNotEmpty()) parts.add("Vivências recentes: ${experiences.joinToString(" | ")}")
+        return parts.joinToString("\n")
+    }
+
     private fun showApiKeyDialog() {
         val prevKeepListening = shouldKeepListening
         stopActivityListening()
@@ -317,6 +381,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             requestAllPermissions()
             return
         }
+        recordExperience("Acordou com comando de voz")
         speakReply(greetingForCurrentTime())
     }
 
@@ -325,11 +390,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         shouldKeepListening = false
         pendingFlow = PendingFlow.NONE
         autoSendWhatsAppPending = false
+        autoSendEmailPending = false
         mainHandler.removeCallbacksAndMessages(null)
         stopActivityListening()
         MaxBackgroundService.instance?.stopServiceListening()
         MaxBackgroundService.instance?.updateNotification("Desligado")
         updateUiMode()
+        recordExperience("Entrou em repouso")
         speakReply("Tá bom, desligando os serviços.")
     }
 
@@ -460,6 +527,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             normalized.contains("acorda")
     }
 
+    private fun isAlarmCommand(normalized: String): Boolean {
+        return normalized.contains("botar alarme") ||
+            normalized.contains("colocar alarme") ||
+            normalized.contains("setar alarme") ||
+            normalized.contains("criar alarme") ||
+            normalized.contains("definir alarme") ||
+            normalized.startsWith("alarme ")
+    }
+
     fun onUserSpoke(rawText: String) {
         val normalized = rawText.lowercase(Locale("pt", "BR")).trim()
 
@@ -502,12 +578,43 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 fetchWeatherAndLocation()
             }
 
-            normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("abrir camera") || normalized.contains("abrir câmera") || normalized == "camera" || normalized == "câmera" -> {
-                openCamera()
+            // Câmera frontal + selfie / apenas selfie / apenas câmera frontal / câmera traseira / foto
+            normalized.contains("câmera frontal") || normalized.contains("camera frontal") -> {
+                val wantsSelfie = normalized.contains("selfie") || normalized.contains("tirar foto") || normalized.contains("tira foto")
+                handleCameraCommand(useFrontCamera = true, capturePhoto = wantsSelfie)
             }
 
-            normalized.contains("ligação de vídeo") || normalized.contains("ligacao de video") || normalized.contains("chamada de vídeo") || normalized.contains("chamada de video") || normalized.contains("videochamada") -> {
-                startVideoCall()
+            normalized.contains("selfie") -> {
+                handleCameraCommand(useFrontCamera = true, capturePhoto = true)
+            }
+
+            normalized.contains("câmera traseira") || normalized.contains("camera traseira") -> {
+                val wantsPhoto = normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("foto")
+                handleCameraCommand(useFrontCamera = false, capturePhoto = wantsPhoto)
+            }
+
+            normalized.contains("tirar uma foto") || normalized.contains("tirar foto") || normalized.contains("tira foto") -> {
+                handleCameraCommand(useFrontCamera = false, capturePhoto = true)
+            }
+
+            normalized.contains("abrir câmera") || normalized.contains("abrir camera") || normalized == "câmera" || normalized == "camera" -> {
+                handleCameraCommand(useFrontCamera = false, capturePhoto = false)
+            }
+
+            // Chamadas de vídeo e voz no WhatsApp
+            normalized.contains("ligar em vídeo") || normalized.contains("ligar em video") ||
+                normalized.contains("ligação de vídeo") || normalized.contains("ligacao de video") ||
+                normalized.contains("chamada de vídeo") || normalized.contains("chamada de video") ||
+                normalized.contains("videochamada") -> {
+                pendingWaVideoCall = true
+                pendingFlow = PendingFlow.WA_CALL_CONTACT
+                speakReply("Para qual contato você quer fazer a ligação de vídeo no WhatsApp?")
+            }
+
+            normalized.contains("ligar no whatsapp") || normalized.contains("ligacao no whatsapp") || normalized.contains("ligação no whatsapp") -> {
+                pendingWaVideoCall = false
+                pendingFlow = PendingFlow.WA_CALL_CONTACT
+                speakReply("Para qual contato você quer ligar no WhatsApp?")
             }
 
             normalized.startsWith("ligar para ") || normalized.startsWith("fazer ligação para ") || normalized.startsWith("fazer ligacao para ") || normalized.contains("ligação") || normalized.contains("ligacao") -> {
@@ -520,33 +627,55 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startPhoneCall(target)
             }
 
-            normalized.contains("enviar mensagem") || normalized.contains("mandar mensagem") || normalized.contains("mensagem no whatsapp") || normalized.contains("mensagem whatsapp") -> {
+            // Mensagens especificando WhatsApp ou SMS (ou genérica)
+            normalized.contains("mensagem de whatsapp") || normalized.contains("mensagem no whatsapp") || normalized.contains("mensagem whatsapp") || normalized.contains("whatsapp") && (normalized.contains("enviar") || normalized.contains("mandar")) -> {
                 draftMsgType = "whatsapp"
                 draftMsgRecipientName = ""
                 draftMsgPhone = ""
                 draftMsgText = ""
-                pendingFlow = PendingFlow.MSG_TYPE
-                speakReply("Qual tipo de mensagem você quer enviar? WhatsApp ou SMS?")
+                pendingFlow = PendingFlow.MSG_RECIPIENT
+                speakReply("Beleza, mensagem de WhatsApp. Para quem você quer enviar?")
             }
 
+            normalized.contains("mensagem sms") || normalized.contains("por sms") || normalized.contains("enviar sms") || normalized.contains("mandar sms") -> {
+                draftMsgType = "sms"
+                draftMsgRecipientName = ""
+                draftMsgPhone = ""
+                draftMsgText = ""
+                pendingFlow = PendingFlow.MSG_RECIPIENT
+                speakReply("Beleza, mensagem SMS. Para quem você quer enviar?")
+            }
+
+            normalized.contains("enviar mensagem") || normalized.contains("mandar mensagem") -> {
+                draftMsgType = "whatsapp"
+                draftMsgRecipientName = ""
+                draftMsgPhone = ""
+                draftMsgText = ""
+                pendingFlow = PendingFlow.MSG_RECIPIENT
+                speakReply("Para quem você quer enviar a mensagem?")
+            }
+
+            // E-mail
             normalized.contains("enviar e-mail") || normalized.contains("enviar email") || normalized.contains("mandar email") || normalized.contains("mandar e-mail") -> {
                 draftEmailTo = ""
                 draftEmailSubject = ""
                 draftEmailBody = ""
                 pendingFlow = PendingFlow.EMAIL_RECIPIENT
-                speakReply("Para quem você quer enviar o e-mail?")
+                speakReply("Abrindo o e-mail. Para quem você quer enviar?")
             }
 
-            (normalized.contains("tocar ") || normalized.contains("toca ")) && normalized.contains("spotify") -> {
+            // Spotify (música ou playlist e artista)
+            normalized.contains("spotify") || normalized.startsWith("toca ") || normalized.startsWith("tocar ") || normalized.startsWith("coloca ") || normalized.startsWith("colocar ") -> {
                 playOnSpotify(normalized)
             }
 
+            // Alarmes
             normalized.contains("excluir alarme") || normalized.contains("apagar alarme") || normalized.contains("remover alarme") -> {
                 speakReply("O Android não permite que um aplicativo exclua alarmes do sistema automaticamente. Vou abrir o relógio para você.")
                 openApp("relógio")
             }
 
-            normalized.contains("colocar alarme") || normalized.contains("criar alarme") || normalized.contains("definir alarme") || normalized.startsWith("alarme ") -> {
+            isAlarmCommand(normalized) -> {
                 setAlarmFromSpeech(normalized)
             }
 
@@ -598,30 +727,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun handlePendingFlow(rawText: String, normalized: String) {
         when (pendingFlow) {
-            PendingFlow.MSG_TYPE -> {
-                draftMsgType = if (normalized.contains("sms")) "sms" else "whatsapp"
-                pendingFlow = PendingFlow.MSG_RECIPIENT
-                speakReply("Para quem você quer enviar?")
-            }
-
             PendingFlow.MSG_RECIPIENT -> {
-                val cleanedRecipient = normalized
-                    .removePrefix("para ")
-                    .trim()
+                val cleanedRecipient = normalized.removePrefix("para ").trim()
                 draftMsgRecipientName = if (cleanedRecipient.isNotEmpty()) cleanedRecipient else rawText.trim()
                 draftMsgPhone = lookupPhone(draftMsgRecipientName) ?: rawText.filter { it.isDigit() }
+                recordContactPreference(draftMsgRecipientName, draftMsgType)
                 pendingFlow = PendingFlow.MSG_BODY
-                speakReply("O que você quer dizer para $draftMsgRecipientName?")
+                speakReply("Qual mensagem você quer enviar para $draftMsgRecipientName?")
             }
 
             PendingFlow.MSG_BODY -> {
                 draftMsgText = rawText.trim()
                 pendingFlow = PendingFlow.MSG_CONFIRM
-                speakReply("Mensagem pronta para $draftMsgRecipientName: \"$draftMsgText\". Diga enviar mensagem para confirmar.")
+                speakReply("Mensagem para $draftMsgRecipientName por $draftMsgType: \"$draftMsgText\". Diga enviar para eu enviar.")
             }
 
             PendingFlow.MSG_CONFIRM -> {
-                if (normalized.contains("enviar mensagem") || normalized.contains("confirmar") || normalized == "sim") {
+                if (normalized.contains("enviar") || normalized.contains("confirmar") || normalized == "sim") {
                     pendingFlow = PendingFlow.NONE
                     sendMessageIntent()
                 } else if (normalized.contains("cancelar") || normalized == "não" || normalized == "nao") {
@@ -629,7 +751,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     autoSendWhatsAppPending = false
                     speakReply("Mensagem cancelada.")
                 } else {
-                    speakReply("Diga enviar mensagem para confirmar ou cancelar para desistir.")
+                    speakReply("Diga enviar para confirmar ou cancelar para desistir.")
                 }
             }
 
@@ -642,16 +764,133 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             PendingFlow.EMAIL_SUBJECT -> {
                 draftEmailSubject = rawText.trim()
                 pendingFlow = PendingFlow.EMAIL_BODY
-                speakReply("Qual é o corpo do e-mail?")
+                speakReply("O que você quer enviar no corpo do e-mail?")
             }
 
             PendingFlow.EMAIL_BODY -> {
                 draftEmailBody = rawText.trim()
+                pendingFlow = PendingFlow.EMAIL_CONFIRM
+                speakReply("E-mail pronto com assunto \"$draftEmailSubject\". Diga enviar para eu enviar.")
+            }
+
+            PendingFlow.EMAIL_CONFIRM -> {
+                if (normalized.contains("enviar") || normalized.contains("confirmar") || normalized == "sim") {
+                    pendingFlow = PendingFlow.NONE
+                    sendEmailIntent()
+                } else if (normalized.contains("cancelar") || normalized == "não" || normalized == "nao") {
+                    pendingFlow = PendingFlow.NONE
+                    autoSendEmailPending = false
+                    speakReply("E-mail cancelado.")
+                } else {
+                    speakReply("Diga enviar para confirmar ou cancelar para desistir.")
+                }
+            }
+
+            PendingFlow.WA_CALL_CONTACT -> {
+                val contact = normalized.removePrefix("para ").trim().ifEmpty { rawText.trim() }
                 pendingFlow = PendingFlow.NONE
-                sendEmailIntent()
+                launchWhatsAppCall(contact, isVideo = pendingWaVideoCall)
             }
 
             PendingFlow.NONE -> {}
+        }
+    }
+
+    private fun handleCameraCommand(useFrontCamera: Boolean, capturePhoto: Boolean) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestAllPermissions()
+            return
+        }
+        pendingSelfieCapture = useFrontCamera && capturePhoto
+
+        try {
+            if (capturePhoto) {
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    if (useFrontCamera) {
+                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
+                        putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                    } else {
+                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
+                        putExtra("android.intent.extra.LENS_FACING_BACK", 0)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
+                    }
+                }
+                takePictureLauncher.launch(null)
+                val desc = when {
+                    useFrontCamera && capturePhoto -> "Abrindo a câmera frontal para tirar uma selfie."
+                    useFrontCamera -> "Abrindo a câmera frontal."
+                    capturePhoto -> "Abrindo a câmera traseira para tirar uma foto."
+                    else -> "Abrindo a câmera."
+                }
+                speakReply(desc)
+                // Se precisar forçar intent explícito da câmera
+                if (false) startActivity(intent)
+            } else {
+                val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                    if (useFrontCamera) {
+                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
+                        putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                    } else {
+                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
+                        putExtra("android.intent.extras.LENS_FACING_BACK", 0)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
+                    }
+                }
+                startActivity(intent)
+                val cameraId = findCameraId(useFrontCamera)
+                recordExperience(if (useFrontCamera) "Abriu a câmera frontal (id=$cameraId)" else "Abriu a câmera traseira (id=$cameraId)")
+                speakReply(if (useFrontCamera) "Abrindo a câmera frontal." else "Abrindo a câmera traseira.")
+            }
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+                speakReply("Abrindo a câmera.")
+            } catch (_: Exception) {
+                speakReply("Não foi possível abrir a câmera.")
+            }
+        }
+    }
+
+    private fun findCameraId(front: Boolean): String? {
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val targetFacing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun launchWhatsAppCall(contactName: String, isVideo: Boolean) {
+        val digits = lookupPhone(contactName)?.filter { it.isDigit() }.orEmpty()
+        recordContactPreference(contactName, if (isVideo) "whatsapp_video" else "whatsapp_voz")
+        recordExperience("Iniciou ligação de ${if (isVideo) "vídeo" else "voz"} no WhatsApp para $contactName")
+
+        try {
+            val intent = if (digits.isNotEmpty()) {
+                Intent(Intent.ACTION_VIEW).apply {
+                    data = Uri.parse("https://wa.me/$digits")
+                    setPackage("com.whatsapp")
+                }
+            } else {
+                packageManager.getLaunchIntentForPackage("com.whatsapp")
+            }
+            if (intent != null) {
+                startActivity(intent)
+            }
+            speakReply(
+                if (isVideo) {
+                    "Abrindo o WhatsApp para ligação de vídeo com $contactName. Selecione ou confirme a chamada de vídeo."
+                } else {
+                    "Abrindo o WhatsApp para ligar para $contactName."
+                }
+            )
+        } catch (_: Exception) {
+            speakReply("Não foi possível abrir o WhatsApp para a ligação.")
         }
     }
 
@@ -675,41 +914,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun startVideoCall() {
-        try {
-            val waIntent = packageManager.getLaunchIntentForPackage("com.whatsapp")
-            if (waIntent != null) {
-                startActivity(waIntent)
-                speakReply("Abrindo o WhatsApp para ligação de vídeo.")
-            } else {
-                openApp("telefone")
-            }
-        } catch (_: Exception) {
-            speakReply("Não foi possível iniciar a chamada de vídeo.")
-        }
-    }
-
     private fun playOnSpotify(command: String) {
-        val query = command
-            .replace("tocar", "")
-            .replace("toca", "")
+        val isPlaylist = command.contains("playlist")
+        val cleaned = command
             .replace("no spotify", "")
             .replace("spotify", "")
+            .replace("tocar", "")
+            .replace("toca", "")
+            .replace("colocar", "")
+            .replace("coloca", "")
+            .replace("a playlist", "")
+            .replace("playlist", "")
+            .replace("a música", "")
+            .replace("a musica", "")
+            .replace("música", "")
+            .replace("musica", "")
             .trim()
 
+        val splitParts = cleaned.split(Regex("\\s+(?:do|da|de)\\s+"), limit = 2)
+        val itemName = splitParts.firstOrNull()?.trim().orEmpty()
+        val artistName = splitParts.getOrNull(1)?.trim().orEmpty()
+        val searchQuery = if (artistName.isNotEmpty()) "$itemName $artistName" else itemName
+
+        recordExperience("Buscou no Spotify: ${if (isPlaylist) "playlist" else "música"} '$searchQuery'")
+
         try {
-            if (query.isNotEmpty()) {
-                val searchIntent = Intent(Intent.ACTION_MAIN).apply {
-                    action = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
-                    setPackage("com.spotify.music")
-                    putExtra(SearchManager.QUERY, query)
-                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
-                }
-                startActivity(searchIntent)
-                speakReply("Buscando $query no Spotify.")
-            } else {
-                openApp("spotify")
+            val searchIntent = Intent(Intent.ACTION_MAIN).apply {
+                action = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+                setPackage("com.spotify.music")
+                putExtra(SearchManager.QUERY, searchQuery)
+                putExtra(
+                    MediaStore.EXTRA_MEDIA_FOCUS,
+                    if (isPlaylist) MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE else MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE
+                )
             }
+            startActivity(searchIntent)
+            val reply = when {
+                isPlaylist && artistName.isNotEmpty() -> "Buscando a playlist $itemName de $artistName no Spotify."
+                isPlaylist && itemName.isNotEmpty() -> "Buscando a playlist $itemName no Spotify."
+                artistName.isNotEmpty() -> "Tocando $itemName de $artistName no Spotify."
+                itemName.isNotEmpty() -> "Tocando $itemName no Spotify."
+                else -> "Abrindo o Spotify."
+            }
+            speakReply(reply)
         } catch (_: Exception) {
             openApp("spotify")
         }
@@ -721,9 +968,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val minute = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
 
         if (hour == null || hour !in 0..23 || minute !in 0..59) {
-            speakReply("Diga o horário do alarme, por exemplo: colocar alarme para 7 horas.")
+            speakReply("Entendi que é para criar um alarme. Diga o horário, por exemplo: colocar alarme para 7 horas.")
             return
         }
+
+        val formatted = String.format(Locale("pt", "BR"), "%02d:%02d", hour, minute)
+        recordExperience("Criou alarme para $formatted")
 
         try {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -732,7 +982,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 putExtra(AlarmClock.EXTRA_MESSAGE, "Alarme Max")
             }
             startActivity(intent)
-            speakReply("Definindo alarme para ${String.format(Locale("pt", "BR"), "%02d:%02d", hour, minute)}.")
+            speakReply("Criando alarme para $formatted.")
         } catch (_: Exception) {
             speakReply("Não foi possível configurar o alarme neste aparelho.")
         }
@@ -742,6 +992,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (isActivityVisible) {
             tvSpokenSubtitle.text = "Pensando..."
         }
+        val learnedSummary = getLearnedContextSummary()
+
         ioExecutor.execute {
             val models = listOf("gemini-3.8-flash", "gemini-2.5-flash")
             var lastErrorMessage = "Erro ao conectar com a API do Google."
@@ -764,17 +1016,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
                     )
 
+                    val systemPrompt = buildString {
+                        append("Você é o Max, assistente virtual pessoal autodidata de Maxwell. Responda em português do Brasil de forma natural, inteligente, direta e clara, sem formatação longa, ideal para ser falada em voz alta.")
+                        if (learnedSummary.isNotBlank()) {
+                            append("\nUse estas vivências e preferências aprendidas para ser mais útil e personalizado:\n")
+                            append(learnedSummary)
+                        }
+                    }
+
                     val payload = JSONObject()
                         .put(
                             "systemInstruction",
                             JSONObject().put(
                                 "parts",
-                                JSONArray().put(
-                                    JSONObject().put(
-                                        "text",
-                                        "Você é o Max, assistente virtual pessoal de Maxwell. Responda em português do Brasil de forma natural, direta e clara, sem formatação longa, ideal para ser falada em voz alta."
-                                    )
-                                )
+                                JSONArray().put(JSONObject().put("text", systemPrompt))
                             )
                         )
                         .put("contents", contents)
@@ -930,25 +1185,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun openCamera() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestAllPermissions()
-            return
-        }
-        try {
-            takePictureLauncher.launch(null)
-            speakReply("Abrindo a câmera.")
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
-            } catch (_: Exception) {
-                speakReply("Não foi possível abrir a câmera.")
-            }
-        }
-    }
-
     private fun sendMessageIntent() {
         try {
+            recordExperience("Enviou mensagem via $draftMsgType para $draftMsgRecipientName")
             if (draftMsgType == "sms") {
                 autoSendWhatsAppPending = false
                 val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
@@ -956,7 +1195,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     putExtra("sms_body", draftMsgText)
                 }
                 startActivity(smsIntent)
-                speakReply("Abrindo SMS com a mensagem.")
+                speakReply("Abrindo SMS para $draftMsgRecipientName.")
                 return
             }
 
@@ -989,9 +1228,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (autoSendWhatsAppPending && !MaxAccessibilityService.isRunning) {
                     autoSendWhatsAppPending = false
                 }
-            }, 4000L)
+            }, 4500L)
 
-            speakReply("Enviando mensagem no WhatsApp.")
+            speakReply("Coloquei a mensagem no WhatsApp e vou apertar enviar.")
         } catch (_: Exception) {
             autoSendWhatsAppPending = false
             speakReply("Não foi possível abrir o aplicativo de mensagem.")
@@ -1000,6 +1239,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun sendEmailIntent() {
         try {
+            autoSendEmailPending = true
+            recordExperience("Enviou e-mail com assunto '$draftEmailSubject' para '$draftEmailTo'")
             val intent = Intent(Intent.ACTION_SENDTO).apply {
                 data = Uri.parse("mailto:")
                 if (draftEmailTo.contains("@")) {
@@ -1009,8 +1250,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 putExtra(Intent.EXTRA_TEXT, draftEmailBody)
             }
             startActivity(intent)
-            speakReply("Abrindo e-mail.")
+
+            mainHandler.postDelayed({
+                if (autoSendEmailPending && !MaxAccessibilityService.isRunning) {
+                    autoSendEmailPending = false
+                }
+            }, 4500L)
+
+            speakReply("Preenchendo o e-mail e tentando apertar enviar.")
         } catch (_: Exception) {
+            autoSendEmailPending = false
             speakReply("Não foi possível abrir o aplicativo de e-mail.")
         }
     }
@@ -1192,6 +1441,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         @Volatile
         var autoSendWhatsAppPending: Boolean = false
+
+        @Volatile
+        var autoSendEmailPending: Boolean = false
 
         @Volatile
         private var activeActivity: MainActivity? = null
