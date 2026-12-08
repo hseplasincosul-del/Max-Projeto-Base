@@ -12,11 +12,11 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Ponto de extensão seguro para eventos de acessibilidade quando necessário
+        // Observador de janela ativo quando o serviço está habilitado pelo usuário
     }
 
     override fun onInterrupt() {
-        // Interrupção tratada com segurança
+        // Sem ação bloqueante
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
