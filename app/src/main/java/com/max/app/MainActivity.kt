@@ -12,9 +12,12 @@ import android.hardware.camera2.CameraCharacteristics
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -40,6 +43,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -78,6 +82,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var busySinceMs = 0L
     private var pendingAfterPermissionsAction: (() -> Unit)? = null
 
+    // Estado para composição guiada por voz de e-mail e WhatsApp
+    private var draftEmailTo: String = ""
+    private var draftEmailSubject: String = ""
+    private var draftEmailBody: String = ""
+    private var awaitingEmailField: String? = null // "subject" ou "body"
+
+    private var draftWhatsAppTarget: String = ""
+    private var draftWhatsAppPhone: String = ""
+    private var awaitingWhatsAppMessage: Boolean = false
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val requestPermissionsCode = 101
 
@@ -86,15 +100,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val keyPreferencesNotes = "user_preferences_notes"
     private val geminiModel = "gemini-2.5-flash-lite"
     private val ptBrLocale = Locale("pt", "BR")
-    private val enGbLocale = Locale("en", "GB")
 
     private val maxSystemInstruction = """
-        Você é o Max, um assistente de inteligência artificial com postura de mordomo digital futurista: adulto, sofisticado, educado, confiante, tecnológico e levemente irônico na medida certa.
-        Fale em português do Brasil com naturalidade absoluta, dicção limpa, ritmo moderado e elegância serena, evitando exageros, teatralidade ou tom robótico.
+        Você é o Max, um assistente pessoal em português do Brasil.
+        Fale de forma natural, clara, serena e profissional, como um assistente brasileiro confiável do dia a dia, sem sotaque estrangeiro e sem soar robótico.
         Regras:
         1. Nunca use markdown, asteriscos, listas, tópicos ou emojis.
-        2. Mantenha respostas curtas (1 a 2 frases bem construídas), ideais para leitura em voz alta.
-        3. Seja preciso e confiante; quando um pedido exigir algo fora do escopo ou dado ao vivo indisponível, responda com elegância e leveza, sem inventar.
+        2. Seja objetivo e natural em 1 a 2 frases curtas, ideais para leitura em voz alta.
+        3. Nunca diga que não pode abrir comandos básicos de câmera, WhatsApp, e-mail, calculadora, despertador ou pesquisa na web quando houver ação disponível; seja direto e prestativo.
     """.trimIndent()
 
     private val cameraCaptureLauncher = registerForActivityResult(
@@ -104,9 +117,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (result.resultCode == Activity.RESULT_OK) {
             val photoBitmap = result.data?.extras?.get("data") as? Bitmap
             if (photoBitmap != null) {
-                speakAndShow("Captura concluída com êxito.")
+                speakAndShow("Foto tirada.")
             } else {
-                speakAndShow("Registro fotográfico salvo.")
+                speakAndShow("Foto capturada.")
             }
         } else {
             speakAndShow("Captura cancelada.")
@@ -181,7 +194,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             saveApiKey(typedKey)
             panelSettings.visibility = View.GONE
             if (typedKey.isNotBlank()) {
-                speakAndShow("Chave armazenada.")
+                speakAndShow("Chave salva.")
             } else {
                 speakAndShow("Chave removida.")
             }
@@ -215,7 +228,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CAMERA,
             Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.READ_CONTACTS
         )
     }
 
@@ -289,7 +303,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         isSpeaking = false
         releaseBusyState()
         if (isListeningEnabled && isAwakeSession) {
-            tvStatus.text = "À disposição..."
+            tvStatus.text = "Ouvindo..."
             scheduleNextListen(150L)
         }
     }
@@ -345,14 +359,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun putMaxToSleep(speakConfirmation: Boolean = true) {
         isAwakeSession = false
         isListeningEnabled = false
+        awaitingEmailField = null
+        awaitingWhatsAppMessage = false
         releaseBusyState()
         stopListeningOnly()
         MaxBackgroundService.stop(this)
         setSleepModeVisual(true)
         if (speakConfirmation) {
-            speakAndShow("Como desejar. Entrando em repouso.")
+            speakAndShow("Certo, vou dormir. Quando quiser, diga Acorda, Max.")
         } else {
-            tvStatus.text = "Em repouso. Diga \"Acorda, Max\" ou toque no portal."
+            tvStatus.text = "Dormindo. Diga \"Acorda, Max\" ou toque no portal."
         }
     }
 
@@ -366,13 +382,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         recreateSpeechRecognizer()
         if (speakConfirmation) {
             val msg = if (initialGreeting.isNotBlank()) {
-                "${initialGreeting}À seu dispor."
+                "${initialGreeting}Estou acordado, pode falar."
             } else {
-                "À seu dispor."
+                "Estou acordado, pode falar."
             }
             speakAndShow(msg)
         } else {
-            tvStatus.text = "À disposição..."
+            tvStatus.text = "Ouvindo..."
             scheduleNextListen(180L)
         }
     }
@@ -388,10 +404,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
-            selectSophisticatedVoice(preferBritishWhenEnglish = false)
-            // Ritmo moderado e timbre levemente grave para dicção calma e sofisticada
-            tts?.setSpeechRate(0.92f)
-            tts?.setPitch(0.82f)
+            selectBrazilianFemaleVoice()
+            // Voz feminina brasileira suave, natural e profissional
+            tts?.setSpeechRate(1.01f)
+            tts?.setPitch(1.04f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
@@ -402,10 +418,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
                     if (isListeningEnabled && isAwakeSession && !isBusyRequest) {
-                        runOnUiThread { tvStatus.text = "À disposição..." }
+                        runOnUiThread { tvStatus.text = "Ouvindo..." }
                         scheduleNextListen(220L)
                     } else if (!isAwakeSession) {
-                        runOnUiThread { tvStatus.text = "Em repouso. Diga \"Acorda, Max\" ou toque no portal." }
+                        runOnUiThread { tvStatus.text = "Dormindo. Diga \"Acorda, Max\" ou toque no portal." }
                     }
                 }
 
@@ -420,48 +436,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun scoreVoice(voice: Voice, targetLang: String, preferGb: Boolean): Int {
-        val locale = voice.locale ?: return -100
-        if (!locale.language.equals(targetLang, ignoreCase = true)) return -100
-
-        val name = voice.name.lowercase(Locale.ROOT)
-        var score = 0
-        if (preferGb && locale.country.equals("GB", ignoreCase = true)) score += 30
-        if (!preferGb && locale.country.equals("BR", ignoreCase = true)) score += 25
-        if (name.contains("male") || name.contains("masculina") || name.contains("gb-x-gbb") || name.contains("gb-x-gbd")) score += 15
-        if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) score += 10
-        if (!voice.isNetworkConnectionRequired) score += 6
-        if (voice.quality >= Voice.QUALITY_HIGH) score += 8
-        return score
-    }
-
-    private fun selectSophisticatedVoice(preferBritishWhenEnglish: Boolean) {
+    private fun selectBrazilianFemaleVoice() {
         try {
-            val voices = tts?.voices ?: return
-            if (preferBritishWhenEnglish) {
-                val gbVoice = voices.maxByOrNull { scoreVoice(it, "en", preferGb = true) }
-                if (gbVoice != null && scoreVoice(gbVoice, "en", preferGb = true) > 0) {
-                    tts?.language = enGbLocale
-                    tts?.voice = gbVoice
-                    return
-                }
-            }
-
             tts?.language = ptBrLocale
-            val ptVoice = voices.maxByOrNull { scoreVoice(it, "pt", preferGb = false) }
-            if (ptVoice != null && scoreVoice(ptVoice, "pt", preferGb = false) > 0) {
-                tts?.voice = ptVoice
+            val voices = tts?.voices ?: return
+            val brVoices = voices.filter { v ->
+                v.locale?.language?.equals("pt", ignoreCase = true) == true &&
+                    v.locale?.country?.equals("BR", ignoreCase = true) == true
+            }
+            val pool = if (brVoices.isNotEmpty()) brVoices else {
+                voices.filter { v -> v.locale?.language?.equals("pt", ignoreCase = true) == true }
+            }
+            if (pool.isEmpty()) return
+
+            val chosen = pool.maxByOrNull { v ->
+                val name = v.name.lowercase(Locale.ROOT)
+                var score = 0
+                if (v.locale?.country?.equals("BR", ignoreCase = true) == true) score += 30
+                if (name.contains("female") || name.contains("feminina") || name.contains("pt-br-x-ptd") || name.contains("pt-br-x-ptc")) score += 20
+                if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) score += 10
+                if (!v.isNetworkConnectionRequired) score += 6
+                if (v.quality >= Voice.QUALITY_HIGH) score += 8
+                score
+            }
+            if (chosen != null) {
+                tts?.voice = chosen
             }
         } catch (_: Exception) {
         }
-    }
-
-    private fun applyVoiceProfileForText(text: String) {
-        val normalized = normalizeText(text)
-        val looksEnglish = normalized.split(Regex("\\s+")).any { word ->
-            word in setOf("hello", "sir", "please", "thank", "weather", "camera", "system", "online", "ready")
-        }
-        selectSophisticatedVoice(preferBritishWhenEnglish = looksEnglish)
     }
 
     private fun getSavedApiKey(): String {
@@ -725,7 +727,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (cleanedCommand.isBlank()) {
             val reply = if (greetingPrefix.isNotBlank()) {
-                "${greetingPrefix}Em que posso lhe ser útil?"
+                "${greetingPrefix}Como posso te ajudar?"
             } else {
                 "Estou ouvindo."
             }
@@ -737,13 +739,44 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun processActiveCommand(commandOnly: String, greetingPrefix: String) {
+        val norm = normalizeText(commandOnly)
+
+        // Se estivermos aguardando o texto da mensagem do WhatsApp
+        if (awaitingWhatsAppMessage) {
+            awaitingWhatsAppMessage = false
+            launchWhatsAppMessage(draftWhatsAppTarget, draftWhatsAppPhone, commandOnly, greetingPrefix)
+            return
+        }
+
+        // Se estivermos aguardando assunto ou corpo do e-mail
+        if (awaitingEmailField == "subject") {
+            draftEmailSubject = commandOnly
+            awaitingEmailField = "body"
+            speakAndShow("${greetingPrefix}Assunto anotado. Agora diga o texto do e-mail.")
+            return
+        }
+
+        if (awaitingEmailField == "body") {
+            draftEmailBody = commandOnly
+            awaitingEmailField = null
+            launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+            return
+        }
+
+        if (norm.contains("cancelar") && (norm.contains("whatsapp") || norm.contains("email") || norm.contains("e-mail"))) {
+            awaitingEmailField = null
+            awaitingWhatsAppMessage = false
+            speakAndShow("${greetingPrefix}Envio cancelado.")
+            return
+        }
+
         if (handleLocalCommand(commandOnly, greetingPrefix)) {
             return
         }
 
         val apiKey = getSavedApiKey()
         if (apiKey.isBlank()) {
-            speakAndShow("${greetingPrefix}Configure sua chave da API na engrenagem superior para consultas avançadas.")
+            speakAndShow("${greetingPrefix}Configure sua chave da API na engrenagem acima para consultas gerais.")
             return
         }
 
@@ -752,6 +785,625 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tvStatus.text = "Processando..."
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
+
+    private fun handleLocalCommand(command: String, greetingPrefix: String): Boolean {
+        val cmdLower = normalizeText(command)
+
+        // Hora e data
+        if (cmdLower.contains("que horas") || cmdLower == "horas" || cmdLower == "hora") {
+            val horaFormatada = SimpleDateFormat("HH:mm", ptBrLocale).format(Date())
+            speakAndShow("${greetingPrefix}Agora são $horaFormatada.")
+            return true
+        }
+
+        if (cmdLower.contains("que dia") || cmdLower.contains("data de hoje") || cmdLower == "data") {
+            val dataFormatada = SimpleDateFormat("dd 'de' MMMM 'de' yyyy", ptBrLocale).format(Date())
+            speakAndShow("${greetingPrefix}Hoje é $dataFormatada.")
+            return true
+        }
+
+        // Clima e localização
+        if (cmdLower.contains("clima") || cmdLower.contains("tempo agora") || cmdLower.contains("previsao do tempo") || cmdLower.contains("temperatura")) {
+            fetchCurrentWeather(greetingPrefix)
+            return true
+        }
+
+        if (cmdLower.contains("onde estou") || cmdLower.contains("minha localizacao") || cmdLower.contains("meu local")) {
+            fetchCurrentLocationName(greetingPrefix)
+            return true
+        }
+
+        // Câmera / foto
+        val wantsFrontCamera = cmdLower.contains("frontal") ||
+            cmdLower.contains("selfie") ||
+            cmdLower.contains("minha cara") ||
+            cmdLower.contains("meu rosto")
+        val wantsCamera = wantsFrontCamera ||
+            cmdLower.contains("camera") ||
+            cmdLower.contains("foto") ||
+            cmdLower.contains("fotografa") ||
+            cmdLower.contains("fotografar")
+        if (wantsCamera) {
+            openCameraWithFacing(useFront = wantsFrontCamera, greetingPrefix = greetingPrefix)
+            return true
+        }
+
+        // Calculadora e cálculos
+        val mathResult = tryEvaluateMathExpression(cmdLower)
+        if (mathResult != null) {
+            speakAndShow("${greetingPrefix}O resultado é $mathResult.")
+            return true
+        }
+
+        if (cmdLower.contains("calculadora")) {
+            openCalculatorApp(greetingPrefix)
+            return true
+        }
+
+        // Despertador (colocar hora / cancelar / abrir)
+        if (cmdLower.contains("despertador") || cmdLower.contains("alarme")) {
+            if (cmdLower.contains("cancelar") || cmdLower.contains("desativar") || cmdLower.contains("apagar")) {
+                dismissAlarmIntent(greetingPrefix)
+                return true
+            }
+            val parsedTime = extractTimeFromText(cmdLower)
+            if (parsedTime != null) {
+                val label = extractAlarmLabel(cmdLower)
+                setAlarmIntent(parsedTime.first, parsedTime.second, label, greetingPrefix)
+                return true
+            }
+            openAlarmsApp(greetingPrefix)
+            return true
+        }
+
+        // Ligar no WhatsApp por contato (com diferenciação de variações como mamãe / mãe / mamai)
+        if (cmdLower.contains("ligar") && cmdLower.contains("whatsapp")) {
+            val rawTarget = extractCallTargetName(command)
+            if (rawTarget.isBlank()) {
+                speakAndShow("${greetingPrefix}Para quem você quer ligar no WhatsApp?")
+                return true
+            }
+            ensurePermission(
+                Manifest.permission.READ_CONTACTS,
+                onGranted = {
+                    val match = findContactByNameOrAlias(rawTarget)
+                    if (match != null) {
+                        startWhatsAppCall(match.displayName, match.phoneDigits, greetingPrefix)
+                    } else {
+                        speakAndShow("${greetingPrefix}Não encontrei $rawTarget nos seus contatos.")
+                    }
+                },
+                onDeniedMessage = "${greetingPrefix}Preciso da permissão de contatos para buscar quem você quer chamar."
+            )
+            return true
+        }
+
+        // Mensagem no WhatsApp ou abrir WhatsApp
+        if (cmdLower.contains("whatsapp") || cmdLower.contains("zap")) {
+            val parsedMsg = extractWhatsAppTargetAndMessage(command)
+            if (parsedMsg != null) {
+                val (targetName, msgText) = parsedMsg
+                ensurePermission(
+                    Manifest.permission.READ_CONTACTS,
+                    onGranted = {
+                        val match = findContactByNameOrAlias(targetName)
+                        if (msgText.isNotBlank()) {
+                            launchWhatsAppMessage(match?.displayName ?: targetName, match?.phoneDigits.orEmpty(), msgText, greetingPrefix)
+                        } else {
+                            draftWhatsAppTarget = match?.displayName ?: targetName
+                            draftWhatsAppPhone = match?.phoneDigits.orEmpty()
+                            awaitingWhatsAppMessage = true
+                            speakAndShow("${greetingPrefix}O que você quer mandar para ${draftWhatsAppTarget} no WhatsApp?")
+                        }
+                    },
+                    onDeniedMessage = "${greetingPrefix}Preciso da permissão de contatos para localizar o contato no WhatsApp."
+                )
+                return true
+            }
+
+            if (cmdLower.contains("mensagem") || cmdLower.contains("escrever") || cmdLower.contains("mandar")) {
+                draftWhatsAppTarget = ""
+                draftWhatsAppPhone = ""
+                awaitingWhatsAppMessage = true
+                speakAndShow("${greetingPrefix}Qual mensagem você quer escrever no WhatsApp?")
+                return true
+            }
+
+            openWhatsAppApp(greetingPrefix)
+            return true
+        }
+
+        // E-mail (abrir, assunto, corpo, enviar)
+        if (cmdLower.contains("email") || cmdLower.contains("e-mail") || cmdLower.contains("correio")) {
+            if (cmdLower.contains("assunto")) {
+                val subj = command.substringAfter("assunto", "").replace(Regex("(?iu)^\\s*(de|sobre|e|:|-)+\\s*"), "").trim()
+                if (subj.isNotBlank()) {
+                    draftEmailSubject = subj
+                    speakAndShow("${greetingPrefix}Assunto definido como $subj.")
+                    if (draftEmailTo.isNotBlank() || draftEmailBody.isNotBlank()) {
+                        launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                    }
+                } else {
+                    awaitingEmailField = "subject"
+                    speakAndShow("${greetingPrefix}Qual é o assunto do e-mail?")
+                }
+                return true
+            }
+
+            if (cmdLower.contains("corpo") || cmdLower.contains("texto") || cmdLower.contains("mensagem")) {
+                val body = command.substringAfter("corpo", "")
+                    .ifBlank { command.substringAfter("texto", "") }
+                    .ifBlank { command.substringAfter("mensagem", "") }
+                    .replace(Regex("(?iu)^\\s*(do e-mail|do email|e|:|-)+\\s*"), "")
+                    .trim()
+                if (body.isNotBlank()) {
+                    draftEmailBody = body
+                    speakAndShow("${greetingPrefix}Texto do e-mail anotado.")
+                    if (draftEmailTo.isNotBlank() || draftEmailSubject.isNotBlank()) {
+                        launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                    }
+                } else {
+                    awaitingEmailField = "body"
+                    speakAndShow("${greetingPrefix}O que você quer escrever no corpo do e-mail?")
+                }
+                return true
+            }
+
+            if (cmdLower.contains("enviar") || cmdLower.contains("escrever")) {
+                val recipient = extractEmailRecipient(command)
+                if (recipient.isNotBlank()) {
+                    draftEmailTo = recipient
+                }
+                if (draftEmailSubject.isBlank()) {
+                    awaitingEmailField = "subject"
+                    speakAndShow("${greetingPrefix}Certo, qual é o assunto do e-mail?")
+                } else if (draftEmailBody.isBlank()) {
+                    awaitingEmailField = "body"
+                    speakAndShow("${greetingPrefix}Qual é o texto do e-mail?")
+                } else {
+                    launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                }
+                return true
+            }
+
+            openEmailApp(greetingPrefix)
+            return true
+        }
+
+        // Pesquisar na internet ou abrir navegador
+        if (cmdLower.startsWith("pesquisar ") || cmdLower.startsWith("pesquise ") ||
+            cmdLower.startsWith("buscar ") || cmdLower.startsWith("busque ") ||
+            cmdLower.startsWith("procurar ") || cmdLower.contains("na internet") || cmdLower.contains("no google")
+        ) {
+            val query = cmdLower
+                .replace(Regex("\\b(pesquisar|pesquise|buscar|busque|procurar|na internet|no google|por)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (query.isNotBlank()) {
+                searchWebIntent(query, greetingPrefix)
+                return true
+            }
+        }
+
+        if (cmdLower.contains("abrir internet") || cmdLower.contains("abrir navegador") || cmdLower.contains("abrir google")) {
+            openBrowserApp(greetingPrefix)
+            return true
+        }
+
+        // Notas rápidas locais
+        if (cmdLower.startsWith("lembre que ") || cmdLower.startsWith("anote que ")) {
+            val note = command.substringAfter("que ", "").trim()
+            if (note.isNotBlank()) {
+                savePreferencesNote(note)
+                speakAndShow("${greetingPrefix}Anotado: $note.")
+                return true
+            }
+        }
+
+        if (cmdLower.contains("o que voce anotou") || cmdLower.contains("minha anotacao")) {
+            val saved = getSavedPreferencesNote()
+            val msg = if (saved.isNotBlank()) "Você anotou: $saved." else "Nenhuma anotação salva."
+            speakAndShow("${greetingPrefix}$msg")
+            return true
+        }
+
+        if (cmdLower.contains("apagar anotacao") || cmdLower.contains("limpar anotacao")) {
+            savePreferencesNote("")
+            speakAndShow("${greetingPrefix}Anotação apagada.")
+            return true
+        }
+
+        return false
+    }
+
+    // --- Contatos & Diferenciação de variações (mamãe / mãe / mamai etc.) ---
+
+    private data class ContactMatch(
+        val displayName: String,
+        val phoneDigits: String
+    )
+
+    private fun aliasGroupForTerm(normalizedTerm: String): Set<String> {
+        val tokens = normalizedTerm.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val joined = tokens.joinToString(" ")
+
+        val motherAliases = setOf("mamae", "mae", "mamai", "mami", "mãe", "mamãe")
+        val fatherAliases = setOf("papai", "pai", "papi")
+        val grandmaAliases = setOf("vovo", "avo", "vovozinha", "avozinha")
+        val grandpaAliases = setOf("vovo", "avo", "vovozinho", "avozinho")
+
+        return when {
+            tokens.any { it in motherAliases } || joined in motherAliases -> motherAliases
+            tokens.any { it in fatherAliases } || joined in fatherAliases -> fatherAliases
+            tokens.any { it in grandmaAliases } || joined in grandmaAliases -> grandmaAliases
+            tokens.any { it in grandpaAliases } || joined in grandpaAliases -> grandpaAliases
+            else -> setOf(joined)
+        }
+    }
+
+    private fun extractCallTargetName(command: String): String {
+        val cleaned = normalizeText(command)
+            .replace(Regex("\\b(ligar|ligue|chamar|chame|fazer chamada|para|no|na|pelo|pela|whatsapp|zap)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned
+    }
+
+    private fun extractWhatsAppTargetAndMessage(command: String): Pair<String, String>? {
+        val norm = normalizeText(command)
+        val paraIndex = norm.indexOf(" para ")
+        val dizendoIndex = norm.indexOf(" dizendo ")
+        val falandoIndex = norm.indexOf(" falando ")
+        val mensagemIndex = norm.indexOf(" mensagem ")
+
+        if (paraIndex >= 0) {
+            val afterPara = command.substring(paraIndex + 6).trim()
+            val splitMarkers = listOf(" dizendo ", " falando ", " que ")
+            for (marker in splitMarkers) {
+                val idx = normalizeText(afterPara).indexOf(marker)
+                if (idx > 0) {
+                    val namePart = afterPara.substring(0, idx).replace(Regex("(?iu)\\b(no whatsapp|pelo whatsapp|no zap)\\b"), "").trim()
+                    val msgPart = afterPara.substring(idx + marker.length).trim()
+                    if (namePart.isNotBlank()) return Pair(namePart, msgPart)
+                }
+            }
+            val cleanName = afterPara.replace(Regex("(?iu)\\b(no whatsapp|pelo whatsapp|no zap)\\b"), "").trim()
+            if (cleanName.isNotBlank()) return Pair(cleanName, "")
+        }
+
+        if (dizendoIndex >= 0 || falandoIndex >= 0 || mensagemIndex >= 0 || norm.contains("escrever") || norm.contains("mandar")) {
+            return Pair("", "")
+        }
+        return null
+    }
+
+    private fun extractEmailRecipient(command: String): String {
+        val emailMatch = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(command)
+        if (emailMatch != null) return emailMatch.value
+        val norm = normalizeText(command)
+        val idx = norm.indexOf(" para ")
+        if (idx >= 0) {
+            return command.substring(idx + 6)
+                .substringBefore(" assunto ")
+                .substringBefore(" corpo ")
+                .substringBefore(" dizendo ")
+                .trim()
+        }
+        return ""
+    }
+
+    private fun findContactByNameOrAlias(spokenTarget: String): ContactMatch? {
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
+        val targetNorm = normalizeText(spokenTarget)
+        if (targetNorm.isBlank()) return null
+        val expandedTerms = aliasGroupForTerm(targetNorm)
+
+        val resolver = contentResolver
+        val cursor = resolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            null,
+            null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+        ) ?: return null
+
+        var bestMatch: ContactMatch? = null
+        var bestScore = -1
+
+        cursor.use {
+            val nameIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (it.moveToNext()) {
+                val rawName = if (nameIdx >= 0) it.getString(nameIdx).orEmpty() else ""
+                val rawNumber = if (numIdx >= 0) it.getString(numIdx).orEmpty() else ""
+                val digits = rawNumber.replace(Regex("[^0-9+]"), "")
+                if (rawName.isBlank() || digits.isBlank()) continue
+
+                val contactNorm = normalizeText(rawName)
+                var score = 0
+                if (contactNorm == targetNorm) score += 100
+                if (contactNorm.contains(targetNorm)) score += 60
+                for (term in expandedTerms) {
+                    if (term.isBlank()) continue
+                    if (contactNorm == term) score += 90
+                    else if (Regex("\\b${Regex.escape(term)}\\b").containsMatchIn(contactNorm)) score += 75
+                    else if (contactNorm.contains(term)) score += 45
+                }
+
+                if (score > bestScore) {
+                    bestScore = score
+                    bestMatch = ContactMatch(rawName, digits)
+                }
+            }
+        }
+        return if (bestScore > 0) bestMatch else null
+    }
+
+    private fun startWhatsAppCall(displayName: String, phoneDigits: String, greetingPrefix: String) {
+        val cleanPhone = phoneDigits.replace(Regex("[^0-9]"), "")
+        if (cleanPhone.isBlank()) {
+            speakAndShow("${greetingPrefix}O contato $displayName não possui telefone válido.")
+            return
+        }
+        val formattedPhone = if (cleanPhone.length <= 11 && !cleanPhone.startsWith("55")) "55$cleanPhone" else cleanPhone
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                data = Uri.parse("https://api.whatsapp.com/send?phone=$formattedPhone")
+                setPackage("com.whatsapp")
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                speakAndShow("${greetingPrefix}Abrindo o WhatsApp para falar com $displayName.")
+                startActivity(intent)
+            } else {
+                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$formattedPhone"))
+                speakAndShow("${greetingPrefix}Abrindo conversa com $displayName.")
+                startActivity(fallback)
+            }
+        } catch (_: Exception) {
+            speakAndShow("${greetingPrefix}Não consegui abrir a chamada no WhatsApp.")
+        }
+    }
+
+    private fun launchWhatsAppMessage(targetName: String, phoneDigits: String, message: String, greetingPrefix: String) {
+        val cleanPhone = phoneDigits.replace(Regex("[^0-9]"), "")
+        val encodedMsg = URLEncoder.encode(message, "UTF-8")
+        try {
+            val uri = if (cleanPhone.isNotBlank()) {
+                val formatted = if (cleanPhone.length <= 11 && !cleanPhone.startsWith("55")) "55$cleanPhone" else cleanPhone
+                Uri.parse("https://api.whatsapp.com/send?phone=$formatted&text=$encodedMsg")
+            } else {
+                Uri.parse("https://api.whatsapp.com/send?text=$encodedMsg")
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage("com.whatsapp")
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                speakAndShow("${greetingPrefix}Preparando mensagem no WhatsApp${if (targetName.isNotBlank()) " para $targetName" else ""}.")
+                startActivity(intent)
+            } else {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                }
+                speakAndShow("${greetingPrefix}Mensagem pronta para envio.")
+                startActivity(Intent.createChooser(fallback, "Enviar mensagem"))
+            }
+        } catch (_: Exception) {
+            speakAndShow("${greetingPrefix}Não consegui abrir o WhatsApp agora.")
+        }
+    }
+
+    private fun openWhatsAppApp(greetingPrefix: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage("com.whatsapp")
+            ?: packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
+        if (launchIntent != null) {
+            speakAndShow("${greetingPrefix}Abrindo o WhatsApp.")
+            startActivity(launchIntent)
+        } else {
+            speakAndShow("${greetingPrefix}Não encontrei o WhatsApp instalado.")
+        }
+    }
+
+    // --- E-mail ---
+
+    private fun openEmailApp(greetingPrefix: String) {
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+        }
+        if (intent.resolveActivity(packageManager) != null) {
+            speakAndShow("${greetingPrefix}Abrindo seu aplicativo de e-mail.")
+            startActivity(intent)
+        } else {
+            speakAndShow("${greetingPrefix}Não encontrei aplicativo de e-mail configurado.")
+        }
+    }
+
+    private fun launchEmailIntent(to: String, subject: String, body: String, greetingPrefix: String) {
+        val uriString = if (to.contains("@")) "mailto:${Uri.encode(to)}" else "mailto:"
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse(uriString)
+            if (to.contains("@")) putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+        }
+        if (intent.resolveActivity(packageManager) != null) {
+            speakAndShow("${greetingPrefix}E-mail preparado. Confira e toque em enviar.")
+            startActivity(intent)
+        } else {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "message/rfc822"
+                if (to.contains("@")) putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+            }
+            startActivity(Intent.createChooser(fallback, "Enviar e-mail"))
+        }
+    }
+
+    // --- Calculadora e Cálculos ---
+
+    private fun openCalculatorApp(greetingPrefix: String) {
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_CALCULATOR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(packageManager) != null) {
+            speakAndShow("${greetingPrefix}Abrindo a calculadora.")
+            startActivity(intent)
+        } else {
+            speakAndShow("${greetingPrefix}Não encontrei o aplicativo de calculadora.")
+        }
+    }
+
+    private fun tryEvaluateMathExpression(normText: String): String? {
+        val hasMathWord = normText.contains("quanto e ") ||
+            normText.contains("quanto é ") ||
+            normText.contains("calcula ") ||
+            normText.contains("calcule ") ||
+            normText.contains(" mais ") ||
+            normText.contains(" menos ") ||
+            normText.contains(" vezes ") ||
+            normText.contains(" dividido ") ||
+            normText.contains(" divididos ") ||
+            Regex("[0-9]+\\s*[+\\-*/xX]\\s*[0-9]+").containsMatchIn(normText)
+
+        if (!hasMathWord) return null
+
+        val expr = normText
+            .replace(Regex("\\b(quanto e|quanto é|calcula|calcule|o resultado de|de)\\b"), " ")
+            .replace(" mais ", " + ")
+            .replace(" somado com ", " + ")
+            .replace(" menos ", " - ")
+            .replace(" vezes ", " * ")
+            .replace(" por ", " * ")
+            .replace(" dividido por ", " / ")
+            .replace(" divididos por ", " / ")
+            .replace(" dividido ", " / ")
+            .replace(" x ", " * ")
+            .replace(',', '.')
+            .trim()
+
+        val tokens = expr.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.size < 3) return null
+
+        return try {
+            var acc = tokens[0].toDouble()
+            var i = 1
+            while (i + 1 < tokens.size) {
+                val op = tokens[i]
+                val nextVal = tokens[i + 1].toDouble()
+                acc = when (op) {
+                    "+" -> acc + nextVal
+                    "-" -> acc - nextVal
+                    "*" -> acc * nextVal
+                    "/" -> if (nextVal == 0.0) return "indefinido, pois não é possível dividir por zero" else acc / nextVal
+                    else -> return null
+                }
+                i += 2
+            }
+            if (acc % 1.0 == 0.0) acc.toLong().toString() else String.format(ptBrLocale, "%.2f", acc)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // --- Despertador ---
+
+    private fun extractTimeFromText(normText: String): Pair<Int, Int>? {
+        val hmMatch = Regex("\\b([01]?\\d|2[0-3])\\s*(?:h|horas|hora|:)\\s*([0-5]?\\d)?\\b").find(normText)
+        if (hmMatch != null) {
+            val hour = hmMatch.groupValues[1].toIntOrNull() ?: return null
+            val minute = hmMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
+            return Pair(hour, minute)
+        }
+        val asMatch = Regex("\\bas\\s+([01]?\\d|2[0-3])\\b").find(normText)
+        if (asMatch != null) {
+            val hour = asMatch.groupValues[1].toIntOrNull() ?: return null
+            return Pair(hour, 0)
+        }
+        return null
+    }
+
+    private fun extractAlarmLabel(normText: String): String {
+        val afterPara = normText.substringAfter(" para ", "")
+        return if (afterPara.isNotBlank() && !afterPara.contains("hora")) afterPara.trim() else "Max"
+    }
+
+    private fun setAlarmIntent(hour: Int, minute: Int, label: String, greetingPrefix: String) {
+        try {
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                val horaStr = String.format(ptBrLocale, "%02d:%02d", hour, minute)
+                speakAndShow("${greetingPrefix}Configurando o despertador para $horaStr.")
+                startActivity(intent)
+            } else {
+                speakAndShow("${greetingPrefix}Não encontrei o aplicativo de despertador.")
+            }
+        } catch (_: Exception) {
+            speakAndShow("${greetingPrefix}Não consegui definir o despertador.")
+        }
+    }
+
+    private fun dismissAlarmIntent(greetingPrefix: String) {
+        try {
+            val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM)
+            if (intent.resolveActivity(packageManager) != null) {
+                speakAndShow("${greetingPrefix}Cancelando o despertador.")
+                startActivity(intent)
+            } else {
+                openAlarmsApp(greetingPrefix)
+            }
+        } catch (_: Exception) {
+            openAlarmsApp(greetingPrefix)
+        }
+    }
+
+    private fun openAlarmsApp(greetingPrefix: String) {
+        val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
+        if (intent.resolveActivity(packageManager) != null) {
+            speakAndShow("${greetingPrefix}Abrindo o despertador.")
+            startActivity(intent)
+        } else {
+            speakAndShow("${greetingPrefix}Não encontrei o aplicativo de relógio.")
+        }
+    }
+
+    // --- Internet / Navegador ---
+
+    private fun openBrowserApp(greetingPrefix: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
+        if (intent.resolveActivity(packageManager) != null) {
+            speakAndShow("${greetingPrefix}Abrindo a internet.")
+            startActivity(intent)
+        } else {
+            speakAndShow("${greetingPrefix}Não encontrei um navegador disponível.")
+        }
+    }
+
+    private fun searchWebIntent(query: String, greetingPrefix: String) {
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+            if (intent.resolveActivity(packageManager) != null) {
+                speakAndShow("${greetingPrefix}Pesquisando $query na internet.")
+                startActivity(intent)
+            } else {
+                speakAndShow("${greetingPrefix}Não consegui abrir a pesquisa na internet.")
+            }
+        } catch (_: Exception) {
+            speakAndShow("${greetingPrefix}Erro ao iniciar a pesquisa.")
+        }
+    }
+
+    // --- Câmera ---
 
     private fun openCameraWithFacing(useFront: Boolean, greetingPrefix: String) {
         ensurePermission(
@@ -772,9 +1424,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     markBusy()
                     stopListeningOnly()
                     val statusMsg = if (useFront) {
-                        "${greetingPrefix}Acionando a câmera frontal."
+                        "${greetingPrefix}Abrindo a câmera frontal."
                     } else {
-                        "${greetingPrefix}Acionando a câmera."
+                        "${greetingPrefix}Abrindo a câmera."
                     }
                     speakAndShow(statusMsg)
                     mainHandler.postDelayed({
@@ -782,82 +1434,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             cameraCaptureLauncher.launch(intent)
                         } catch (_: Exception) {
                             releaseBusyState()
-                            speakAndShow("Não foi possível iniciar a câmera neste instante.")
+                            speakAndShow("Não foi possível abrir a câmera agora.")
                         }
                     }, 350L)
                 } else {
-                    speakAndShow("${greetingPrefix}Nenhum aplicativo de câmera compatível foi encontrado.")
+                    speakAndShow("${greetingPrefix}Não encontrei um aplicativo de câmera disponível.")
                 }
             },
-            onDeniedMessage = "${greetingPrefix}Preciso da permissão de câmera para prosseguir."
+            onDeniedMessage = "${greetingPrefix}Preciso da permissão da câmera para tirar foto."
         )
     }
 
-    private fun handleLocalCommand(command: String, greetingPrefix: String): Boolean {
-        val cmdLower = normalizeText(command)
-
-        if (cmdLower.contains("que horas") || cmdLower == "horas" || cmdLower == "hora") {
-            val horaFormatada = SimpleDateFormat("HH:mm", ptBrLocale).format(Date())
-            speakAndShow("${greetingPrefix}São $horaFormatada.")
-            return true
-        }
-
-        if (cmdLower.contains("que dia") || cmdLower.contains("data de hoje") || cmdLower == "data") {
-            val dataFormatada = SimpleDateFormat("dd 'de' MMMM 'de' yyyy", ptBrLocale).format(Date())
-            speakAndShow("${greetingPrefix}Hoje é $dataFormatada.")
-            return true
-        }
-
-        if (cmdLower.contains("clima") || cmdLower.contains("tempo agora") || cmdLower.contains("previsao do tempo") || cmdLower.contains("temperatura")) {
-            fetchCurrentWeather(greetingPrefix)
-            return true
-        }
-
-        if (cmdLower.contains("onde estou") || cmdLower.contains("minha localizacao") || cmdLower.contains("meu local")) {
-            fetchCurrentLocationName(greetingPrefix)
-            return true
-        }
-
-        val wantsFrontCamera = cmdLower.contains("frontal") ||
-            cmdLower.contains("selfie") ||
-            cmdLower.contains("minha cara") ||
-            cmdLower.contains("meu rosto")
-
-        val wantsCamera = wantsFrontCamera ||
-            cmdLower.contains("camera") ||
-            cmdLower.contains("foto") ||
-            cmdLower.contains("fotografa") ||
-            cmdLower.contains("fotografar")
-
-        if (wantsCamera) {
-            openCameraWithFacing(useFront = wantsFrontCamera, greetingPrefix = greetingPrefix)
-            return true
-        }
-
-        if (cmdLower.startsWith("lembre que ") || cmdLower.startsWith("anote que ")) {
-            val note = command.substringAfter("que ", "").trim()
-            if (note.isNotBlank()) {
-                savePreferencesNote(note)
-                speakAndShow("${greetingPrefix}Anotado com precisão: $note.")
-                return true
-            }
-        }
-
-        if (cmdLower.contains("o que voce anotou") || cmdLower.contains("minha anotacao")) {
-            val saved = getSavedPreferencesNote()
-            val msg = if (saved.isNotBlank()) "Registro atual: $saved." else "Não há nenhuma anotação arquivada."
-            speakAndShow("${greetingPrefix}$msg")
-            return true
-        }
-
-        if (cmdLower.contains("apagar anotacao") || cmdLower.contains("limpar anotacao")) {
-            savePreferencesNote("")
-            speakAndShow("${greetingPrefix}Anotação descartada.")
-            return true
-        }
-
-        return false
-    }
+    // --- Localização & Clima ---
 
     private fun getBestDeviceLocation(): Location? {
         val hasFine = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -905,14 +1493,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             onGranted = {
                 markBusy()
                 stopListeningOnly()
-                tvStatus.text = "Localizando..."
+                tvStatus.text = "Buscando localização..."
                 Thread {
                     val loc = getBestDeviceLocation()
                     val msg = if (loc != null) {
                         val city = resolveCityLabel(loc.latitude, loc.longitude)
-                        "${greetingPrefix}Coordenadas confirmadas em $city."
+                        "${greetingPrefix}Você está em $city."
                     } else {
-                        "${greetingPrefix}Não obtive leitura do GPS; verifique se a localização está ativa."
+                        "${greetingPrefix}Não consegui ler sua localização agora; veja se o GPS está ligado."
                     }
                     runOnUiThread {
                         releaseBusyState()
@@ -920,7 +1508,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     }
                 }.start()
             },
-            onDeniedMessage = "${greetingPrefix}Preciso da permissão de localização para verificar sua posição."
+            onDeniedMessage = "${greetingPrefix}Preciso da permissão de localização para saber onde você está."
         )
     }
 
@@ -937,7 +1525,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         if (loc == null) {
                             runOnUiThread {
                                 releaseBusyState()
-                                speakAndShow("${greetingPrefix}Sem leitura de GPS no momento; verifique se a localização está ativada.")
+                                speakAndShow("${greetingPrefix}Não consegui ler o GPS agora; veja se a localização está ativada.")
                             }
                             return@Thread
                         }
@@ -957,7 +1545,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         if (code !in 200..299) {
                             runOnUiThread {
                                 releaseBusyState()
-                                speakAndShow("${greetingPrefix}Falha ao consultar dados meteorológicos agora.")
+                                speakAndShow("${greetingPrefix}Não consegui consultar o clima agora.")
                             }
                             return@Thread
                         }
@@ -969,9 +1557,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                         val msg = if (!temp.isNaN()) {
                             val tempRounded = temp.roundToInt()
-                            "${greetingPrefix}Em $city, $tempRounded graus, $conditionText."
+                            "${greetingPrefix}Em $city está fazendo $tempRounded graus e $conditionText."
                         } else {
-                            "${greetingPrefix}Temperatura indisponível para $city no momento."
+                            "${greetingPrefix}Não consegui ler a temperatura em $city agora."
                         }
 
                         runOnUiThread {
@@ -981,28 +1569,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     } catch (_: Exception) {
                         runOnUiThread {
                             releaseBusyState()
-                            speakAndShow("${greetingPrefix}Não consegui obter o clima agora.")
+                            speakAndShow("${greetingPrefix}Tive um problema para buscar o clima agora.")
                         }
                     }
                 }.start()
             },
-            onDeniedMessage = "${greetingPrefix}Preciso da permissão de localização para consultar o clima local."
+            onDeniedMessage = "${greetingPrefix}Preciso da permissão de localização para consultar o clima da sua cidade."
         )
     }
 
     private fun describeWeatherCode(code: Int): String {
         return when (code) {
-            0 -> "céu limpo"
-            1, 2 -> "poucas nuvens"
-            3 -> "céu encoberto"
-            45, 48 -> "neblina"
-            51, 53, 55, 56, 57 -> "garoa"
-            61, 63, 65, 66, 67, 80, 81, 82 -> "chuva"
-            71, 73, 75, 77, 85, 86 -> "neve"
-            95, 96, 99 -> "atividade de tempestade"
-            else -> "condições variáveis"
+            0 -> "com tempo limpo"
+            1, 2 -> "com poucas nuvens"
+            3 -> "nublado"
+            45, 48 -> "com névoa"
+            51, 53, 55, 56, 57 -> "garoando"
+            61, 63, 65, 66, 67, 80, 81, 82 -> "chovendo"
+            71, 73, 75, 77, 85, 86 -> "com neve"
+            95, 96, 99 -> "com trovoadas"
+            else -> "com tempo instável"
         }
     }
+
+    // --- Gemini ---
 
     private fun queryGemini(apiKey: String, prompt: String, greetingPrefix: String) {
         Thread {
@@ -1057,7 +1647,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (code !in 200..299) {
                     runOnUiThread {
                         releaseBusyState()
-                        speakAndShow("${greetingPrefix}Falha na comunicação com o serviço.")
+                        speakAndShow("${greetingPrefix}Não consegui responder agora.")
                     }
                     return@Thread
                 }
@@ -1074,7 +1664,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .replace(Regex("[*#_`]+"), "")
                     .trim()
 
-                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não obtive retorno claro; pode reformular?"
+                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não entendi direito, pode repetir?"
 
                 runOnUiThread {
                     releaseBusyState()
@@ -1083,7 +1673,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } catch (_: Exception) {
                 runOnUiThread {
                     releaseBusyState()
-                    speakAndShow("${greetingPrefix}Conexão indisponível no momento.")
+                    speakAndShow("${greetingPrefix}Sem conexão no momento, tente de novo em instantes.")
                 }
             }
         }.start()
@@ -1092,7 +1682,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speakAndShow(text: String) {
         tvStatus.text = text
         if (isTtsReady) {
-            applyVoiceProfileForText(text)
+            selectBrazilianFemaleVoice()
             isSpeaking = true
             stopListeningOnly()
             val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
