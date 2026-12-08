@@ -21,6 +21,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
@@ -85,15 +86,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val keyPreferencesNotes = "user_preferences_notes"
     private val geminiModel = "gemini-2.5-flash-lite"
     private val ptBrLocale = Locale("pt", "BR")
+    private val enGbLocale = Locale("en", "GB")
 
     private val maxSystemInstruction = """
-        Você é o Max, um assistente pessoal em português do Brasil com postura calma, refinada, precisa e confiável, no estilo do Jarvis.
-        Responda de forma serena, objetiva e natural, como um assistente executivo de alta precisão.
+        Você é o Max, um assistente de inteligência artificial com postura de mordomo digital futurista: adulto, sofisticado, educado, confiante, tecnológico e levemente irônico na medida certa.
+        Fale em português do Brasil com naturalidade absoluta, dicção limpa, ritmo moderado e elegância serena, evitando exageros, teatralidade ou tom robótico.
         Regras:
-        1. Não use markdown, asteriscos, listas, tópicos ou emojis.
-        2. Seja direto e elegante em 1 a 2 frases curtas, ideais para fala.
-        3. Nunca diga que não pode abrir comandos básicos de câmera ou sistema que já estão implementados; execute e confirme com naturalidade.
-        4. Se não tiver acesso a um dado específico ou dado ao vivo, informe com calma e simplicidade.
+        1. Nunca use markdown, asteriscos, listas, tópicos ou emojis.
+        2. Mantenha respostas curtas (1 a 2 frases bem construídas), ideais para leitura em voz alta.
+        3. Seja preciso e confiante; quando um pedido exigir algo fora do escopo ou dado ao vivo indisponível, responda com elegância e leveza, sem inventar.
     """.trimIndent()
 
     private val cameraCaptureLauncher = registerForActivityResult(
@@ -103,9 +104,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (result.resultCode == Activity.RESULT_OK) {
             val photoBitmap = result.data?.extras?.get("data") as? Bitmap
             if (photoBitmap != null) {
-                speakAndShow("Captura concluída.")
+                speakAndShow("Captura concluída com êxito.")
             } else {
-                speakAndShow("Foto registrada.")
+                speakAndShow("Registro fotográfico salvo.")
             }
         } else {
             speakAndShow("Captura cancelada.")
@@ -180,7 +181,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             saveApiKey(typedKey)
             panelSettings.visibility = View.GONE
             if (typedKey.isNotBlank()) {
-                speakAndShow("Chave salva.")
+                speakAndShow("Chave armazenada.")
             } else {
                 speakAndShow("Chave removida.")
             }
@@ -349,7 +350,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         MaxBackgroundService.stop(this)
         setSleepModeVisual(true)
         if (speakConfirmation) {
-            speakAndShow("Entendido. Entrando em modo de repouso.")
+            speakAndShow("Como desejar. Entrando em repouso.")
         } else {
             tvStatus.text = "Em repouso. Diga \"Acorda, Max\" ou toque no portal."
         }
@@ -365,9 +366,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         recreateSpeechRecognizer()
         if (speakConfirmation) {
             val msg = if (initialGreeting.isNotBlank()) {
-                "${initialGreeting}Sistemas online."
+                "${initialGreeting}À seu dispor."
             } else {
-                "Sistemas online. À disposição."
+                "À seu dispor."
             }
             speakAndShow(msg)
         } else {
@@ -387,9 +388,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
-            selectJarvisStyleVoice()
-            tts?.setSpeechRate(0.95f)
-            tts?.setPitch(0.84f)
+            selectSophisticatedVoice(preferBritishWhenEnglish = false)
+            // Ritmo moderado e timbre levemente grave para dicção calma e sofisticada
+            tts?.setSpeechRate(0.92f)
+            tts?.setPitch(0.82f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
@@ -418,26 +420,48 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun selectJarvisStyleVoice() {
+    private fun scoreVoice(voice: Voice, targetLang: String, preferGb: Boolean): Int {
+        val locale = voice.locale ?: return -100
+        if (!locale.language.equals(targetLang, ignoreCase = true)) return -100
+
+        val name = voice.name.lowercase(Locale.ROOT)
+        var score = 0
+        if (preferGb && locale.country.equals("GB", ignoreCase = true)) score += 30
+        if (!preferGb && locale.country.equals("BR", ignoreCase = true)) score += 25
+        if (name.contains("male") || name.contains("masculina") || name.contains("gb-x-gbb") || name.contains("gb-x-gbd")) score += 15
+        if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) score += 10
+        if (!voice.isNetworkConnectionRequired) score += 6
+        if (voice.quality >= Voice.QUALITY_HIGH) score += 8
+        return score
+    }
+
+    private fun selectSophisticatedVoice(preferBritishWhenEnglish: Boolean) {
         try {
             val voices = tts?.voices ?: return
-            val ptVoices = voices.filter { v ->
-                v.locale?.language?.equals("pt", ignoreCase = true) == true
+            if (preferBritishWhenEnglish) {
+                val gbVoice = voices.maxByOrNull { scoreVoice(it, "en", preferGb = true) }
+                if (gbVoice != null && scoreVoice(gbVoice, "en", preferGb = true) > 0) {
+                    tts?.language = enGbLocale
+                    tts?.voice = gbVoice
+                    return
+                }
             }
-            if (ptVoices.isEmpty()) return
 
-            val ranked = ptVoices.sortedByDescending { v ->
-                val name = v.name.lowercase(Locale.ROOT)
-                var score = 0
-                if (name.contains("pt-br") || name.contains("brasil")) score += 20
-                if (name.contains("male") || name.contains("masculina") || name.contains("b") || name.contains("d")) score += 10
-                if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) score += 8
-                if (!v.isNetworkConnectionRequired) score += 5
-                score
+            tts?.language = ptBrLocale
+            val ptVoice = voices.maxByOrNull { scoreVoice(it, "pt", preferGb = false) }
+            if (ptVoice != null && scoreVoice(ptVoice, "pt", preferGb = false) > 0) {
+                tts?.voice = ptVoice
             }
-            tts?.voice = ranked.first()
         } catch (_: Exception) {
         }
+    }
+
+    private fun applyVoiceProfileForText(text: String) {
+        val normalized = normalizeText(text)
+        val looksEnglish = normalized.split(Regex("\\s+")).any { word ->
+            word in setOf("hello", "sir", "please", "thank", "weather", "camera", "system", "online", "ready")
+        }
+        selectSophisticatedVoice(preferBritishWhenEnglish = looksEnglish)
     }
 
     private fun getSavedApiKey(): String {
@@ -701,7 +725,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (cleanedCommand.isBlank()) {
             val reply = if (greetingPrefix.isNotBlank()) {
-                "${greetingPrefix}Como posso auxiliar?"
+                "${greetingPrefix}Em que posso lhe ser útil?"
             } else {
                 "Estou ouvindo."
             }
@@ -719,7 +743,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val apiKey = getSavedApiKey()
         if (apiKey.isBlank()) {
-            speakAndShow("${greetingPrefix}Insira sua chave da API na engrenagem superior para consultas.")
+            speakAndShow("${greetingPrefix}Configure sua chave da API na engrenagem superior para consultas avançadas.")
             return
         }
 
@@ -736,12 +760,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                     if (useFront) {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
-                        putExtra("android.intent.extras.USE_FRONT_CAMERA", true)
-                        putExtra("android.intent.extra.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
                         putExtra("android.service.quicksettings.extra.QS_TILE_CAMERA_LENS", "front")
                     } else {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
-                        putExtra("android.intent.extras.USE_FRONT_CAMERA", false)
+                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
                     }
                 }
 
@@ -749,9 +772,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     markBusy()
                     stopListeningOnly()
                     val statusMsg = if (useFront) {
-                        "${greetingPrefix}Abrindo a câmera frontal."
+                        "${greetingPrefix}Acionando a câmera frontal."
                     } else {
-                        "${greetingPrefix}Abrindo a câmera."
+                        "${greetingPrefix}Acionando a câmera."
                     }
                     speakAndShow(statusMsg)
                     mainHandler.postDelayed({
@@ -759,7 +782,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             cameraCaptureLauncher.launch(intent)
                         } catch (_: Exception) {
                             releaseBusyState()
-                            speakAndShow("Não foi possível iniciar o aplicativo de câmera.")
+                            speakAndShow("Não foi possível iniciar a câmera neste instante.")
                         }
                     }, 350L)
                 } else {
@@ -815,21 +838,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val note = command.substringAfter("que ", "").trim()
             if (note.isNotBlank()) {
                 savePreferencesNote(note)
-                speakAndShow("${greetingPrefix}Registrado: $note.")
+                speakAndShow("${greetingPrefix}Anotado com precisão: $note.")
                 return true
             }
         }
 
         if (cmdLower.contains("o que voce anotou") || cmdLower.contains("minha anotacao")) {
             val saved = getSavedPreferencesNote()
-            val msg = if (saved.isNotBlank()) "Registro atual: $saved." else "Não há registros salvos."
+            val msg = if (saved.isNotBlank()) "Registro atual: $saved." else "Não há nenhuma anotação arquivada."
             speakAndShow("${greetingPrefix}$msg")
             return true
         }
 
         if (cmdLower.contains("apagar anotacao") || cmdLower.contains("limpar anotacao")) {
             savePreferencesNote("")
-            speakAndShow("${greetingPrefix}Registro removido.")
+            speakAndShow("${greetingPrefix}Anotação descartada.")
             return true
         }
 
@@ -887,9 +910,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     val loc = getBestDeviceLocation()
                     val msg = if (loc != null) {
                         val city = resolveCityLabel(loc.latitude, loc.longitude)
-                        "${greetingPrefix}Localização atual confirmada em $city."
+                        "${greetingPrefix}Coordenadas confirmadas em $city."
                     } else {
-                        "${greetingPrefix}Não foi possível obter a localização; verifique se o GPS está ativo."
+                        "${greetingPrefix}Não obtive leitura do GPS; verifique se a localização está ativa."
                     }
                     runOnUiThread {
                         releaseBusyState()
@@ -997,7 +1020,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 val savedNote = getSavedPreferencesNote()
                 val fullInstruction = if (savedNote.isNotBlank()) {
-                    "$maxSystemInstruction\nRegistro salvo do usuário: $savedNote"
+                    "$maxSystemInstruction\nAnotação salva do usuário: $savedNote"
                 } else {
                     maxSystemInstruction
                 }
@@ -1069,6 +1092,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speakAndShow(text: String) {
         tvStatus.text = text
         if (isTtsReady) {
+            applyVoiceProfileForText(text)
             isSpeaking = true
             stopListeningOnly()
             val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
