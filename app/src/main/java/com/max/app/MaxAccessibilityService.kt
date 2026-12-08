@@ -15,54 +15,62 @@ class MaxAccessibilityService : AccessibilityService() {
     private var emailAttempts = 0
     private var spotifyAttempts = 0
 
-    private val waRunnable = Runnable {
-        if (!MainActivity.autoSendWhatsAppPending) return@Runnable
-        val clicked = tryClickSendButton(isEmail = false)
-        if (clicked) {
-            MainActivity.autoSendWhatsAppPending = false
-            waAttempts = 0
-            return@Runnable
-        }
-        waAttempts++
-        if (waAttempts <= 18) {
-            handler.postDelayed(waRunnable, 400L)
-        } else {
-            MainActivity.autoSendWhatsAppPending = false
-            waAttempts = 0
-        }
-    }
+    private lateinit var waRunnable: Runnable
+    private lateinit var emailRunnable: Runnable
+    private lateinit var spotifyRunnable: Runnable
 
-    private val emailRunnable = Runnable {
-        if (!MainActivity.autoSendEmailPending) return@Runnable
-        val clicked = tryClickSendButton(isEmail = true)
-        if (clicked) {
-            MainActivity.autoSendEmailPending = false
-            emailAttempts = 0
-            return@Runnable
-        }
-        emailAttempts++
-        if (emailAttempts <= 15) {
-            handler.postDelayed(emailRunnable, 400L)
-        } else {
-            MainActivity.autoSendEmailPending = false
-            emailAttempts = 0
-        }
-    }
+    override fun onCreate() {
+        super.onCreate()
 
-    private val spotifyRunnable = Runnable {
-        if (!MainActivity.autoPlaySpotifyPending) return@Runnable
-        val clicked = tryClickSpotifyPlay()
-        if (clicked) {
-            MainActivity.autoPlaySpotifyPending = false
-            spotifyAttempts = 0
-            return@Runnable
+        waRunnable = Runnable {
+            if (!MainActivity.autoSendWhatsAppPending) return@Runnable
+            val clicked = tryClickSendButton(isEmail = false)
+            if (clicked) {
+                MainActivity.autoSendWhatsAppPending = false
+                waAttempts = 0
+                return@Runnable
+            }
+            waAttempts++
+            if (waAttempts <= 18) {
+                handler.postDelayed(waRunnable, 400L)
+            } else {
+                MainActivity.autoSendWhatsAppPending = false
+                waAttempts = 0
+            }
         }
-        spotifyAttempts++
-        if (spotifyAttempts <= 10) {
-            handler.postDelayed(spotifyRunnable, 500L)
-        } else {
-            MainActivity.autoPlaySpotifyPending = false
-            spotifyAttempts = 0
+
+        emailRunnable = Runnable {
+            if (!MainActivity.autoSendEmailPending) return@Runnable
+            val clicked = tryClickSendButton(isEmail = true)
+            if (clicked) {
+                MainActivity.autoSendEmailPending = false
+                emailAttempts = 0
+                return@Runnable
+            }
+            emailAttempts++
+            if (emailAttempts <= 15) {
+                handler.postDelayed(emailRunnable, 400L)
+            } else {
+                MainActivity.autoSendEmailPending = false
+                emailAttempts = 0
+            }
+        }
+
+        spotifyRunnable = Runnable {
+            if (!MainActivity.autoPlaySpotifyPending) return@Runnable
+            val clicked = tryClickSpotifyPlay()
+            if (clicked) {
+                MainActivity.autoPlaySpotifyPending = false
+                spotifyAttempts = 0
+                return@Runnable
+            }
+            spotifyAttempts++
+            if (spotifyAttempts <= 10) {
+                handler.postDelayed(spotifyRunnable, 500L)
+            } else {
+                MainActivity.autoPlaySpotifyPending = false
+                spotifyAttempts = 0
+            }
         }
     }
 
@@ -99,16 +107,19 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     fun scheduleWhatsAppClick(delayMs: Long) {
+        if (!::waRunnable.isInitialized) return
         handler.removeCallbacks(waRunnable)
         handler.postDelayed(waRunnable, delayMs)
     }
 
     fun scheduleSpotifyPlayClick(delayMs: Long) {
+        if (!::spotifyRunnable.isInitialized) return
         handler.removeCallbacks(spotifyRunnable)
         handler.postDelayed(spotifyRunnable, delayMs)
     }
 
     private fun scheduleEmailClick(delayMs: Long) {
+        if (!::emailRunnable.isInitialized) return
         handler.removeCallbacks(emailRunnable)
         handler.postDelayed(emailRunnable, delayMs)
     }
