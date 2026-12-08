@@ -1,40 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="20dp">
+<RelativeLayout android:background="#0B0F19" android:layout_height="match_parent" android:layout_width="match_parent" android:padding="24dp" xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <TextView
-        android:id="@+id/tvStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center"
-        android:text="Max em modo escuta. Diga 'Bom dia, Max'..."
-        android:textSize="18sp" />
+    <!-- Botão discreto de configurações no canto superior direito -->
+    <TextView android:gravity="center" android:id="@+id/btnSettings" android:layout_alignParentEnd="true" android:layout_alignParentTop="true" android:layout_height="44dp" android:layout_width="44dp" android:text="⚙" android:textColor="#64748B" android:textSize="22sp"/>
 
-    <Button
-        android:id="@+id/btnToggleListen"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:text="Pausar escuta" />
+    <!-- Orbe central pulsante -->
+    <View android:background="@drawable/orb_glow" android:id="@+id/viewOrb" android:layout_centerInParent="true" android:layout_height="180dp" android:layout_width="180dp"/>
 
-    <EditText
-        android:id="@+id/etApiKey"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="28dp"
-        android:hint="Cole aqui sua Gemini API Key"
-        android:inputType="textPassword"
-        android:padding="10dp" />
+    <!-- Texto discreto de status/resposta abaixo da orbe -->
+    <TextView android:gravity="center" android:id="@+id/tvStatus" android:layout_below="@id/viewOrb" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:layout_width="match_parent" android:lineSpacingExtra="4dp" android:text="Ouvindo..." android:textColor="#E2E8F0" android:textSize="16sp"/>
 
-    <Button
-        android:id="@+id/btnSaveKey"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Salvar API Key" />
+    <!-- Painel oculto por padrão (abre ao tocar na engrenagem) -->
+    <LinearLayout android:background="#151C2C" android:id="@+id/panelSettings" android:layout_alignParentBottom="true" android:layout_height="wrap_content" android:layout_width="match_parent" android:orientation="vertical" android:padding="16dp" android:visibility="gone">
 
-</LinearLayout>
+        <Button android:backgroundTint="#1E293B" android:id="@+id/btnToggleListen" android:layout_height="wrap_content" android:layout_width="match_parent" android:text="Pausar escuta" android:textColor="#F8FAFC"/>
+
+        <EditText android:hint="Cole aqui sua Gemini API Key" android:id="@+id/etApiKey" android:inputType="textPassword" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:layout_width="match_parent" android:textColor="#F8FAFC" android:textColorHint="#64748B"/>
+
+        <Button android:backgroundTint="#0284C7" android:id="@+id/btnSaveKey" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:layout_width="match_parent" android:text="Salvar API Key" android:textColor="#FFFFFF"/>
+    </LinearLayout>
+
+</RelativeLayout>
