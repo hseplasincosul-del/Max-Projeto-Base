@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -28,15 +32,21 @@ import java.util.Locale
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var tvStatus: TextView
-    private lateinit var btnListen: Button
+    private lateinit var btnToggleListen: Button
     private var etApiKey: EditText? = null
     private var btnSaveKey: Button? = null
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private var isSpeaking = false
 
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var isListeningEnabled = true
+    private var isRecognizing = false
+    private var isBusyRequest = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val requestRecordAudioCode = 101
-    private val requestSpeechCode = 102
 
     private val prefsName = "max_prefs"
     private val keyGeminiApi = "gemini_api_key"
@@ -48,12 +58,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(R.layout.activity_main)
 
         tvStatus = findViewById(R.id.tvStatus)
-        btnListen = findViewById(R.id.btnListen)
+        btnToggleListen = findViewById(R.id.btnToggleListen)
         etApiKey = findViewById(R.id.etApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
         tts = TextToSpeech(this, this)
-        checkAudioPermission()
 
         val savedKey = getSavedApiKey()
         if (savedKey.isNotBlank()) {
@@ -70,15 +79,48 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        btnListen.setOnClickListener {
-            startListening("Fale com o Max (ex: Bom dia, Max)...")
+        btnToggleListen.setOnClickListener {
+            if (isListeningEnabled) {
+                isListeningEnabled = false
+                btnToggleListen.text = "Retomar escuta"
+                stopContinuousListening()
+                tvStatus.text = "Escuta pausada. Toque em 'Retomar escuta' para voltar."
+            } else {
+                isListeningEnabled = true
+                btnToggleListen.text = "Pausar escuta"
+                tvStatus.text = "Escuta ativada. Diga 'Bom dia, Max'..."
+                scheduleNextListen(250L)
+            }
         }
+
+        checkAudioPermissionAndStart()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    isSpeaking = true
+                    stopContinuousListening()
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isListeningEnabled && !isBusyRequest) {
+                        scheduleNextListen(500L)
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isListeningEnabled && !isBusyRequest) {
+                        scheduleNextListen(600L)
+                    }
+                }
+            })
         }
     }
 
@@ -92,7 +134,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs.edit().putString(keyGeminiApi, apiKey.trim()).apply()
     }
 
-    private fun checkAudioPermission() {
+    private fun checkAudioPermissionAndStart() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -101,39 +143,125 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 arrayOf(Manifest.permission.RECORD_AUDIO),
                 requestRecordAudioCode
             )
+        } else {
+            initSpeechRecognizer()
+            scheduleNextListen(400L)
         }
     }
 
-    private fun startListening(promptText: String) {
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == requestRecordAudioCode) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                initSpeechRecognizer()
+                scheduleNextListen(400L)
+            } else {
+                isListeningEnabled = false
+                btnToggleListen.text = "Retomar escuta"
+                tvStatus.text = "Permissão de microfone negada. Ative nas configurações para o Max ouvir."
+            }
+        }
+    }
+
+    private fun initSpeechRecognizer() {
+        if (speechRecognizer != null) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            speakAndShow("Reconhecimento de voz indisponível neste aparelho.")
+            tvStatus.text = "Reconhecimento de voz indisponível neste aparelho."
             return
         }
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, promptText)
-        }
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isRecognizing = true
+                }
 
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, requestSpeechCode)
+                override fun onBeginningOfSpeech() {}
+
+                override fun onRmsChanged(rmsdB: Float) {}
+
+                override fun onBufferReceived(buffer: ByteArray?) {}
+
+                override fun onEndOfSpeech() {
+                    isRecognizing = false
+                }
+
+                override fun onError(error: Int) {
+                    isRecognizing = false
+                    if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                        val delay = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH,
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1200L
+                            else -> 900L
+                        }
+                        scheduleNextListen(delay)
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    isRecognizing = false
+                    val spokenText = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                        .trim()
+
+                    if (spokenText.isNotBlank()) {
+                        handleSpokenInput(spokenText)
+                    } else if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                        scheduleNextListen(400L)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {}
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
+    private fun scheduleNextListen(delayMs: Long) {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (!isListeningEnabled || isSpeaking || isBusyRequest) return
 
-        if (requestCode == requestSpeechCode && resultCode == RESULT_OK) {
-            val spokenText = data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                .orEmpty()
-                .trim()
+        mainHandler.postDelayed({
+            if (!isListeningEnabled || isSpeaking || isBusyRequest || isRecognizing) return@postDelayed
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) return@postDelayed
 
-            if (spokenText.isBlank()) return
-            handleSpokenInput(spokenText)
+            if (speechRecognizer == null) {
+                initSpeechRecognizer()
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+
+            try {
+                isRecognizing = true
+                speechRecognizer?.startListening(intent)
+            } catch (_: Exception) {
+                isRecognizing = false
+                scheduleNextListen(1000L)
+            }
+        }, delayMs)
+    }
+
+    private fun stopContinuousListening() {
+        mainHandler.removeCallbacksAndMessages(null)
+        isRecognizing = false
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {
         }
     }
 
@@ -142,7 +270,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val hasMaxWake = lower.contains("max")
 
         if (!hasMaxWake) {
-            speakAndShow("Você disse: \"$spokenText\". Diga 'Bom dia, Max' para ativar meus comandos.")
+            if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                scheduleNextListen(300L)
+            }
             return
         }
 
@@ -178,6 +308,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
+        isBusyRequest = true
+        stopContinuousListening()
         tvStatus.text = "${greetingPrefix}Consultando o Gemini sobre: \"$commandOnly\"..."
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
@@ -241,6 +373,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 if (code !in 200..299) {
                     runOnUiThread {
+                        isBusyRequest = false
                         speakAndShow("${greetingPrefix}Não consegui falar com o Gemini agora (código $code).")
                     }
                     return@Thread
@@ -260,10 +393,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não recebi resposta do modelo."
 
                 runOnUiThread {
+                    isBusyRequest = false
                     speakAndShow(finalText)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    isBusyRequest = false
                     speakAndShow("${greetingPrefix}Erro de conexão ao consultar o Gemini: ${e.localizedMessage ?: "falha na rede"}")
                 }
             }
@@ -273,11 +408,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speakAndShow(text: String) {
         tvStatus.text = text
         if (isTtsReady) {
+            isSpeaking = true
+            stopContinuousListening()
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
+        } else if (isListeningEnabled && !isBusyRequest) {
+            scheduleNextListen(500L)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopContinuousListening()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+            scheduleNextListen(350L)
         }
     }
 
     override fun onDestroy() {
+        stopContinuousListening()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
