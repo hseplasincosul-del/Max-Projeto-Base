@@ -16,16 +16,14 @@ class MaxBackgroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        createNotificationChannel()
+        createChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         isRunning = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            createNotificationChannel()
-            startForeground(NOTIFICATION_ID, buildNotification())
-        }
+        createChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
         return START_STICKY
     }
 
@@ -36,7 +34,7 @@ class MaxBackgroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createNotificationChannel() {
+    private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
@@ -54,21 +52,26 @@ class MaxBackgroundService : Service() {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val modeLabel = if (MainActivity.isAwake) "Escuta ativa" else "Dormindo"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.notification_running_text))
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentText(getString(R.string.notification_text, modeLabel))
+            .setSmallIcon(R.drawable.max_logo)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
     }
 
     companion object {
-        const val CHANNEL_ID = "max_background_service_channel"
-        const val NOTIFICATION_ID = 1001
+        const val CHANNEL_ID = "max_assistant_service_channel"
+        const val NOTIFICATION_ID = 2026
 
         @Volatile
         var isRunning: Boolean = false
