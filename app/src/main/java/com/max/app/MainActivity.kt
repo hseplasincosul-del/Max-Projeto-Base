@@ -743,7 +743,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             tvSpokenSubtitle.text = "Pensando..."
         }
         ioExecutor.execute {
-            val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+            val models = listOf("gemini-3.8-flash", "gemini-2.5-flash")
             var lastErrorMessage = "Erro ao conectar com a API do Google."
 
             for (model in models) {
@@ -809,7 +809,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     } else {
                         val googleMsg = parseGoogleErrorMessage(rawBody)
                         lastErrorMessage = "Erro $responseCode na API do Google: $googleMsg"
-                        if (responseCode == 400 || responseCode == 401 || responseCode == 403 || responseCode == 429) {
+                        if (responseCode == 401 || responseCode == 403 || responseCode == 429) {
                             break
                         }
                     }
