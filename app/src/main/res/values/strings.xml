@@ -1,4 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Max</string>
-    <string name="max_accessibility_description">Permite ao Max tocar nos botões de enviar e iniciar chamadas automaticamente após a sua confirmação.</string>
+    <string name="accessibility_service_description">Permite que o Max toque automaticamente nos botões de envio e chamada no WhatsApp e no e-mail quando você confirmar por voz.</string>
 </resources>
