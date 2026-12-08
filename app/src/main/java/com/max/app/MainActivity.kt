@@ -13,20 +13,26 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.widget.Button
+import android.speech.tts.UtteranceProgressListener
+import android.text.InputType
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -44,17 +50,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         EMAIL_BODY
     }
 
-    private lateinit var tvStatus: TextView
-    private lateinit var tvLastCommand: TextView
-    private lateinit var tvResponse: TextView
-    private lateinit var btnWakeMax: Button
-    private lateinit var btnSleepMax: Button
-    private lateinit var btnListenNow: Button
-    private lateinit var btnPermissions: Button
-    private lateinit var btnAccessibility: Button
+    private lateinit var btnApiKey: ImageButton
+    private lateinit var voiceStage: LinearLayout
+    private lateinit var tvModeLabel: TextView
+    private lateinit var tvSpokenSubtitle: TextView
 
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
+    private var isSpeakingTts: Boolean = false
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningNow: Boolean = false
 
@@ -67,28 +70,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var draftEmailSubject: String = ""
     private var draftEmailBody: String = ""
 
+    private val conversationHistory = mutableListOf<Pair<String, String>>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val micOk = result[Manifest.permission.RECORD_AUDIO] == true
-        if (micOk) {
-            speakAndShow("Permissões atualizadas. Diga Acorda, Max para iniciar a escuta.")
-        } else {
-            speakAndShow("Sem permissão de microfone o reconhecimento de voz não funciona. Ative nas configurações.")
+        val micGranted = result[Manifest.permission.RECORD_AUDIO] == true
+        if (micGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bgLoc = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            )
+            if (bgLoc != PackageManager.PERMISSION_GRANTED) {
+                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
         }
-        refreshStatusUi()
+        updateUiMode()
+    }
+
+    private val backgroundLocationLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        updateUiMode()
     }
 
     private val takePictureLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
-            speakAndShow("Foto tirada com sucesso.")
+            speakReply("Foto tirada, Maxwell.")
         } else {
-            speakAndShow("Nenhuma foto foi capturada.")
+            speakReply("Nenhuma foto foi tirada.")
         }
     }
 
@@ -96,54 +110,71 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        tvStatus = findViewById(R.id.tvStatus)
-        tvLastCommand = findViewById(R.id.tvLastCommand)
-        tvResponse = findViewById(R.id.tvResponse)
-        btnWakeMax = findViewById(R.id.btnWakeMax)
-        btnSleepMax = findViewById(R.id.btnSleepMax)
-        btnListenNow = findViewById(R.id.btnListenNow)
-        btnPermissions = findViewById(R.id.btnPermissions)
-        btnAccessibility = findViewById(R.id.btnAccessibility)
+        btnApiKey = findViewById(R.id.btnApiKey)
+        voiceStage = findViewById(R.id.voiceStage)
+        tvModeLabel = findViewById(R.id.tvModeLabel)
+        tvSpokenSubtitle = findViewById(R.id.tvSpokenSubtitle)
 
         tts = TextToSpeech(this, this)
         ensureBackgroundServiceStarted()
-        requestEssentialPermissions()
+        requestAllPermissions()
 
-        btnWakeMax.setOnClickListener { wakeMax() }
-        btnSleepMax.setOnClickListener { sleepMax() }
-        btnListenNow.setOnClickListener { startVoiceCapture(forceOnce = true) }
-        btnPermissions.setOnClickListener { requestEssentialPermissions() }
-        btnAccessibility.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        btnApiKey.setOnClickListener { showApiKeyDialog() }
+        voiceStage.setOnClickListener {
+            if (!isAwake) {
+                wakeUpMax()
+            } else {
+                startContinuousListening()
+            }
         }
 
-        refreshStatusUi()
+        updateUiMode()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale("pt", "BR")
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    isSpeakingTts = true
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    isSpeakingTts = false
+                    if (isAwake) {
+                        scheduleContinuousListen(250L)
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    isSpeakingTts = false
+                    if (isAwake) {
+                        scheduleContinuousListen(500L)
+                    }
+                }
+            })
             ttsReady = true
         }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatusUi()
+        updateUiMode()
         if (isAwake && hasAudioPermission()) {
-            scheduleNextListen(250L)
+            scheduleContinuousListen(250L)
         }
     }
 
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacksAndMessages(null)
-        stopVoiceCapture()
+        stopListening()
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        stopVoiceCapture()
+        stopListening()
         speechRecognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
@@ -151,8 +182,47 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
-    private fun requiredPermissions(): Array<String> {
-        val list = mutableListOf(
+    private fun prefs() = getSharedPreferences("max_assistant_prefs", Context.MODE_PRIVATE)
+
+    private fun getSavedApiKey(): String = prefs().getString("google_api_key", "").orEmpty().trim()
+
+    private fun saveApiKey(key: String) {
+        prefs().edit().putString("google_api_key", key.trim()).apply()
+    }
+
+    private fun showApiKeyDialog() {
+        val wasAwake = isAwake
+        if (wasAwake) {
+            stopListening()
+        }
+
+        val input = EditText(this).apply {
+            setText(getSavedApiKey())
+            hint = "Cole sua chave API do Google"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setPadding(36, 24, 36, 24)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Chave API do Google")
+            .setView(input)
+            .setPositiveButton("Salvar") { _, _ ->
+                saveApiKey(input.text.toString())
+                tvSpokenSubtitle.text = "Chave API salva."
+                if (wasAwake && hasAudioPermission()) {
+                    scheduleContinuousListen(350L)
+                }
+            }
+            .setNegativeButton("Cancelar") { _, _ ->
+                if (wasAwake && hasAudioPermission()) {
+                    scheduleContinuousListen(350L)
+                }
+            }
+            .show()
+    }
+
+    private fun requiredForegroundPermissions(): Array<String> {
+        val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CAMERA,
             Manifest.permission.ACCESS_FINE_LOCATION,
@@ -160,17 +230,25 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Manifest.permission.READ_CONTACTS
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            list.add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        return list.toTypedArray()
+        return perms.toTypedArray()
     }
 
-    private fun requestEssentialPermissions() {
-        val missing = requiredPermissions().filter {
+    private fun requestAllPermissions() {
+        val missing = requiredForegroundPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
             permissionLauncher.launch(missing.toTypedArray())
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bgLoc = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            )
+            if (bgLoc != PackageManager.PERMISSION_GRANTED) {
+                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
         }
     }
 
@@ -182,62 +260,71 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun ensureBackgroundServiceStarted() {
-        val intent = Intent(this, MaxBackgroundService::class.java)
         try {
-            ContextCompat.startForegroundService(this, intent)
+            ContextCompat.startForegroundService(this, Intent(this, MaxBackgroundService::class.java))
         } catch (_: Exception) {
-            // Ignora falha caso o serviço já esteja ativo
         }
     }
 
-    private fun wakeMax() {
+    private fun greetingForCurrentTime(): String {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val period = when {
+            hour < 12 -> "Bom dia"
+            hour < 18 -> "Boa tarde"
+            else -> "Boa noite"
+        }
+        return "$period, Maxwell, no que posso te ajudar?"
+    }
+
+    private fun wakeUpMax() {
         isAwake = true
         pendingFlow = PendingFlow.NONE
         ensureBackgroundServiceStarted()
-        refreshStatusUi()
-        speakAndShow("Estou acordado. Pode falar seu comando.")
-        if (hasAudioPermission()) {
-            scheduleNextListen(400L)
-        } else {
-            requestEssentialPermissions()
+        updateUiMode()
+        if (!hasAudioPermission()) {
+            requestAllPermissions()
+            return
         }
+        speakReply(greetingForCurrentTime())
     }
 
     private fun sleepMax() {
         isAwake = false
         pendingFlow = PendingFlow.NONE
         mainHandler.removeCallbacksAndMessages(null)
-        stopVoiceCapture()
-        ensureBackgroundServiceStarted()
-        refreshStatusUi()
-        speakAndShow("Hora de dormir. Escuta ativa desligada.")
+        stopListening()
+        updateUiMode()
+        speakReply("Tá bom, desligando os serviços.")
     }
 
-    private fun scheduleNextListen(delayMs: Long) {
+    private fun scheduleContinuousListen(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
-            if (!isFinishing && !isDestroyed && hasAudioPermission()) {
-                startVoiceCapture(forceOnce = false)
+            if (!isFinishing && !isDestroyed && isAwake && !isSpeakingTts && hasAudioPermission()) {
+                startContinuousListening()
             }
         }, delayMs)
     }
 
-    private fun startVoiceCapture(forceOnce: Boolean) {
+    private fun startContinuousListening() {
         if (!hasAudioPermission()) {
-            requestEssentialPermissions()
+            requestAllPermissions()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            tvResponse.text = "Reconhecimento de voz indisponível neste aparelho."
+            tvSpokenSubtitle.text = "Reconhecimento de voz indisponível neste aparelho."
             return
         }
-        if (isListeningNow) return
+        if (isListeningNow || isSpeakingTts) return
 
         if (speechRecognizer == null) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         isListeningNow = true
+                        if (isAwake) {
+                            tvModeLabel.text = getString(R.string.mode_awake)
+                        }
                     }
 
                     override fun onBeginningOfSpeech() {}
@@ -249,24 +336,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                     override fun onError(error: Int) {
                         isListeningNow = false
-                        if (isAwake && !forceOnce) {
-                            scheduleNextListen(700L)
+                        if (isAwake && !isSpeakingTts) {
+                            scheduleContinuousListen(450L)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
                         isListeningNow = false
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val spoken = matches?.firstOrNull()?.trim().orEmpty()
-                        if (spoken.isNotEmpty()) {
-                            handleSpokenInput(spoken)
-                        }
-                        if (isAwake && !forceOnce) {
-                            scheduleNextListen(500L)
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (text.isNotEmpty()) {
+                            onUserSpoke(text)
+                        } else if (isAwake && !isSpeakingTts) {
+                            scheduleContinuousListen(350L)
                         }
                     }
 
-                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (partial.isNotEmpty()) {
+                            tvSpokenSubtitle.text = partial
+                        }
+                    }
+
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
             }
@@ -275,17 +372,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2)
         }
 
         try {
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
             isListeningNow = false
+            if (isAwake) {
+                scheduleContinuousListen(600L)
+            }
         }
     }
 
-    private fun stopVoiceCapture() {
+    private fun stopListening() {
         isListeningNow = false
         try {
             speechRecognizer?.stopListening()
@@ -294,8 +395,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun handleSpokenInput(rawText: String) {
-        tvLastCommand.text = "Último comando: \"$rawText\""
+    private fun onUserSpoke(rawText: String) {
+        tvSpokenSubtitle.text = rawText
         val normalized = rawText.lowercase(Locale("pt", "BR")).trim()
 
         if (normalized.contains("hora de dormir") || normalized == "dormir") {
@@ -303,33 +404,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        if (normalized.contains("acorda, max") || normalized.contains("acorda max")) {
-            wakeMax()
-            return
-        }
-
-        if (!isAwake && pendingFlow == PendingFlow.NONE) {
-            tvResponse.text = "Max está dormindo. Diga \"Acorda, Max\" ou toque em Acorda, Max."
+        if (!isAwake) {
+            if (normalized.contains("acorda") || normalized.contains("max")) {
+                wakeUpMax()
+            }
             return
         }
 
         if (pendingFlow != PendingFlow.NONE) {
-            continueConversationFlow(rawText, normalized)
+            handlePendingFlow(rawText, normalized)
             return
         }
 
         when {
             normalized.contains("que horas") || normalized.contains("hora atual") || normalized == "horas" -> {
-                val now = SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())
-                speakAndShow("Agora são $now.")
+                val hora = SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())
+                speakReply("Agora são $hora, Maxwell.")
             }
 
             normalized.contains("clima") || normalized.contains("tempo") || normalized.contains("temperatura") -> {
-                fetchWeatherByLocation()
+                fetchWeather()
             }
 
             normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("abrir camera") || normalized.contains("abrir câmera") -> {
-                openCameraForPhoto()
+                openCamera()
             }
 
             normalized.contains("enviar mensagem") || normalized.contains("mandar mensagem") -> {
@@ -338,7 +436,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 draftMsgPhone = ""
                 draftMsgText = ""
                 pendingFlow = PendingFlow.MSG_TYPE
-                speakAndShow("Qual tipo de mensagem você quer enviar? WhatsApp ou SMS?")
+                speakReply("Qual tipo de mensagem você quer enviar? WhatsApp ou SMS?")
             }
 
             normalized.contains("enviar e-mail") || normalized.contains("enviar email") || normalized.contains("mandar email") -> {
@@ -346,175 +444,199 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 draftEmailSubject = ""
                 draftEmailBody = ""
                 pendingFlow = PendingFlow.EMAIL_RECIPIENT
-                speakAndShow("Para qual e-mail ou contato você quer enviar?")
-            }
-
-            normalized.startsWith("calcular") || normalized.startsWith("quanto e") || normalized.startsWith("quanto é") || containsMathExpression(normalized) -> {
-                val exprText = normalized
-                    .removePrefix("calcular")
-                    .removePrefix("quanto é")
-                    .removePrefix("quanto e")
-                    .trim()
-                val result = evaluateSimpleMath(exprText)
-                if (result != null) {
-                    val formatted = if (result % 1.0 == 0.0) result.toLong().toString() else String.format(Locale("pt", "BR"), "%.2f", result)
-                    speakAndShow("O resultado de $exprText é $formatted.")
-                } else {
-                    speakAndShow("Não consegui calcular \"$exprText\".")
-                }
-            }
-
-            normalized.contains("meus aplicativos") || normalized.contains("listar aplicativos") || normalized.contains("meus apps") -> {
-                listInstalledApps()
-            }
-
-            normalized.contains("meus contatos") || normalized.contains("listar contatos") -> {
-                listContacts()
+                speakReply("Para quem você quer enviar o e-mail?")
             }
 
             normalized.startsWith("abrir ") -> {
-                val targetApp = normalized.removePrefix("abrir ").trim()
-                openAppByName(targetApp)
+                openApp(normalized.removePrefix("abrir ").trim())
+            }
+
+            normalized.contains("meus contatos") || normalized.contains("listar contatos") -> {
+                readContacts()
+            }
+
+            normalized.contains("meus aplicativos") || normalized.contains("meus apps") || normalized.contains("listar aplicativos") -> {
+                readInstalledApps()
             }
 
             else -> {
-                speakAndShow("Comando recebido: \"$rawText\". Você pode pedir as horas, clima, conta, foto, mensagem, e-mail, contatos ou aplicativos.")
+                val apiKey = getSavedApiKey()
+                if (apiKey.isNotEmpty()) {
+                    askGemini(rawText, apiKey)
+                } else {
+                    val math = evaluateSimpleMath(normalized)
+                    if (math != null) {
+                        val valueStr = if (math % 1.0 == 0.0) {
+                            math.toLong().toString()
+                        } else {
+                            String.format(Locale("pt", "BR"), "%.2f", math)
+                        }
+                        speakReply("O resultado é $valueStr.")
+                    } else {
+                        speakReply("Configure sua chave API do Google no botão no canto superior direito para conversas completas.")
+                    }
+                }
             }
         }
     }
 
-    private fun continueConversationFlow(rawText: String, normalized: String) {
+    private fun handlePendingFlow(rawText: String, normalized: String) {
         when (pendingFlow) {
             PendingFlow.MSG_TYPE -> {
                 draftMsgType = if (normalized.contains("sms")) "sms" else "whatsapp"
                 pendingFlow = PendingFlow.MSG_RECIPIENT
-                speakAndShow("Para quem você quer enviar a mensagem?")
+                speakReply("Para quem você quer enviar?")
             }
 
             PendingFlow.MSG_RECIPIENT -> {
                 draftMsgRecipientName = rawText.trim()
-                draftMsgPhone = findContactPhone(draftMsgRecipientName) ?: extractDigits(rawText)
+                draftMsgPhone = lookupPhone(draftMsgRecipientName) ?: rawText.filter { it.isDigit() }
                 pendingFlow = PendingFlow.MSG_BODY
-                if (draftMsgPhone.isNotEmpty()) {
-                    speakAndShow("Encontrei o número de $draftMsgRecipientName. O que você quer escrever na mensagem?")
-                } else {
-                    speakAndShow("Não achei número salvo para $draftMsgRecipientName. Qual o texto da mensagem?")
-                }
+                speakReply("O que você quer dizer para $draftMsgRecipientName?")
             }
 
             PendingFlow.MSG_BODY -> {
                 draftMsgText = rawText.trim()
                 pendingFlow = PendingFlow.MSG_CONFIRM
-                speakAndShow("Mensagem para $draftMsgRecipientName: \"$draftMsgText\". Diga \"enviar mensagem\" para confirmar.")
+                speakReply("Mensagem pronta para $draftMsgRecipientName: \"$draftMsgText\". Diga enviar mensagem para confirmar.")
             }
 
             PendingFlow.MSG_CONFIRM -> {
                 if (normalized.contains("enviar mensagem") || normalized.contains("confirmar") || normalized == "sim") {
                     pendingFlow = PendingFlow.NONE
-                    dispatchMessageIntent()
+                    sendMessageIntent()
                 } else if (normalized.contains("cancelar") || normalized == "não" || normalized == "nao") {
                     pendingFlow = PendingFlow.NONE
-                    speakAndShow("Envio de mensagem cancelado.")
+                    speakReply("Mensagem cancelada.")
                 } else {
-                    speakAndShow("Diga \"enviar mensagem\" para enviar ou \"cancelar\" para desistir.")
+                    speakReply("Diga enviar mensagem para confirmar ou cancelar para desistir.")
                 }
             }
 
             PendingFlow.EMAIL_RECIPIENT -> {
-                draftEmailTo = findContactEmail(rawText) ?: rawText.trim()
+                draftEmailTo = lookupEmail(rawText) ?: rawText.trim()
                 pendingFlow = PendingFlow.EMAIL_SUBJECT
-                speakAndShow("Qual é o assunto do e-mail?")
+                speakReply("Qual é o assunto do e-mail?")
             }
 
             PendingFlow.EMAIL_SUBJECT -> {
                 draftEmailSubject = rawText.trim()
                 pendingFlow = PendingFlow.EMAIL_BODY
-                speakAndShow("Qual é o corpo do e-mail?")
+                speakReply("Qual é o corpo do e-mail?")
             }
 
             PendingFlow.EMAIL_BODY -> {
                 draftEmailBody = rawText.trim()
                 pendingFlow = PendingFlow.NONE
-                dispatchEmailIntent()
+                sendEmailIntent()
             }
 
             PendingFlow.NONE -> {}
         }
     }
 
-    private fun dispatchMessageIntent() {
-        try {
-            val intent = if (draftMsgType == "sms") {
-                Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("smsto:$draftMsgPhone")
-                    putExtra("sms_body", draftMsgText)
-                }
-            } else {
-                val cleanPhone = draftMsgPhone.filter { it.isDigit() }
-                if (cleanPhone.isNotEmpty()) {
-                    Intent(Intent.ACTION_VIEW).apply {
-                        data = Uri.parse("https://wa.me/$cleanPhone?text=${Uri.encode(draftMsgText)}")
-                    }
-                } else {
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, draftMsgText)
-                    }
-                }
-            }
-            startActivity(intent)
-            speakAndShow("Abrindo ${draftMsgType.uppercase(Locale.ROOT)} com a mensagem pronta.")
-        } catch (e: Exception) {
-            speakAndShow("Não foi possível abrir o app de mensagem: ${e.localizedMessage ?: "erro"}")
-        }
-    }
-
-    private fun dispatchEmailIntent() {
-        try {
-            val intent = Intent(Intent.ACTION_SENDTO).apply {
-                data = Uri.parse("mailto:")
-                if (draftEmailTo.contains("@")) {
-                    putExtra(Intent.EXTRA_EMAIL, arrayOf(draftEmailTo))
-                }
-                putExtra(Intent.EXTRA_SUBJECT, draftEmailSubject)
-                putExtra(Intent.EXTRA_TEXT, draftEmailBody)
-            }
-            startActivity(intent)
-            speakAndShow("Abrindo e-mail com assunto \"$draftEmailSubject\".")
-        } catch (e: Exception) {
-            speakAndShow("Não foi possível abrir o app de e-mail: ${e.localizedMessage ?: "erro"}")
-        }
-    }
-
-    private fun openCameraForPhoto() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-            return
-        }
-        try {
-            takePictureLauncher.launch(null)
-            speakAndShow("Abrindo a câmera.")
-        } catch (_: Exception) {
+    private fun askGemini(userMessage: String, apiKey: String) {
+        tvSpokenSubtitle.text = "Pensando..."
+        ioExecutor.execute {
             try {
-                startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
-            } catch (e: Exception) {
-                speakAndShow("Erro ao abrir câmera: ${e.localizedMessage ?: "erro"}")
+                val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${Uri.encode(apiKey)}")
+                val contents = JSONArray()
+
+                for ((role, text) in conversationHistory.takeLast(8)) {
+                    contents.put(
+                        JSONObject()
+                            .put("role", role)
+                            .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                    )
+                }
+                contents.put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                )
+
+                val payload = JSONObject()
+                    .put(
+                        "systemInstruction",
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "text",
+                                    "Você é o Max, assistente virtual pessoal de Maxwell. Responda em português do Brasil de forma natural, direta e clara, sem formatação longa, ideal para ser falada em voz alta."
+                                )
+                            )
+                        )
+                    )
+                    .put("contents", contents)
+
+                val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 12000
+                    readTimeout = 20000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+
+                conn.outputStream.use { os ->
+                    os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                val responseCode = conn.responseCode
+                val rawBody = if (responseCode in 200..299) {
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } else {
+                    conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                }
+                conn.disconnect()
+
+                val replyText = if (responseCode in 200..299) {
+                    extractGeminiText(rawBody) ?: "Não consegui gerar resposta agora."
+                } else {
+                    "Erro na chave ou conexão com a API do Google."
+                }
+
+                if (responseCode in 200..299) {
+                    conversationHistory.add("user" to userMessage)
+                    conversationHistory.add("model" to replyText)
+                }
+
+                mainHandler.post { speakReply(replyText) }
+            } catch (_: Exception) {
+                mainHandler.post { speakReply("Falha de conexão ao falar com a API do Google.") }
             }
         }
     }
 
-    private fun fetchWeatherByLocation() {
+    private fun extractGeminiText(jsonText: String): String? {
+        val root = JSONObject(jsonText)
+        val candidates = root.optJSONArray("candidates") ?: return null
+        val first = candidates.optJSONObject(0) ?: return null
+        val content = first.optJSONObject("content") ?: return null
+        val parts = content.optJSONArray("parts") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i)
+            val txt = part?.optString("text", "").orEmpty()
+            if (txt.isNotEmpty()) {
+                if (sb.isNotEmpty()) sb.append(" ")
+                sb.append(txt.trim())
+            }
+        }
+        return sb.toString().ifEmpty { null }
+    }
+
+    private fun fetchWeather() {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            requestAllPermissions()
             return
         }
 
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
         var bestLocation: Location? = null
-        for (provider in providers) {
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)) {
             try {
                 val loc = lm.getLastKnownLocation(provider)
                 if (loc != null && (bestLocation == null || loc.accuracy < bestLocation.accuracy)) {
@@ -527,7 +649,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val lat = bestLocation?.latitude ?: -26.3044
         val lon = bestLocation?.longitude ?: -48.8487
 
-        tvResponse.text = "Consultando clima para sua localização..."
         ioExecutor.execute {
             try {
                 val url = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code&timezone=auto")
@@ -538,117 +659,170 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
 
-                val json = JSONObject(body)
-                val current = json.optJSONObject("current")
+                val current = JSONObject(body).optJSONObject("current")
                 val temp = current?.optDouble("temperature_2m", Double.NaN) ?: Double.NaN
                 val code = current?.optInt("weather_code", -1) ?: -1
-                val desc = describeWeatherCode(code)
-                val msg = if (!temp.isNaN()) {
-                    "Na sua localização, está $desc com ${String.format(Locale("pt", "BR"), "%.1f", temp)} graus."
-                } else {
-                    "Não foi possível ler a temperatura agora."
+                val cond = when (code) {
+                    0 -> "céu limpo"
+                    1, 2, 3 -> "parcialmente nublado"
+                    45, 48 -> "com neblina"
+                    51, 53, 55, 61, 63, 65, 80, 81, 82 -> "chovendo"
+                    95, 96, 99 -> "com tempestade"
+                    else -> "tempo estável"
                 }
-                mainHandler.post { speakAndShow(msg) }
+                val msg = if (!temp.isNaN()) {
+                    "Agora está $cond, com ${String.format(Locale("pt", "BR"), "%.1f", temp)} graus na sua localização."
+                } else {
+                    "Não consegui obter a temperatura agora."
+                }
+                mainHandler.post { speakReply(msg) }
             } catch (_: Exception) {
-                mainHandler.post { speakAndShow("Sem conexão para consultar o clima no momento.") }
+                mainHandler.post { speakReply("Não consegui consultar o clima agora.") }
             }
         }
     }
 
-    private fun describeWeatherCode(code: Int): String {
-        return when (code) {
-            0 -> "céu limpo"
-            1, 2, 3 -> "parcialmente nublado"
-            45, 48 -> "com neblina"
-            51, 53, 55, 61, 63, 65, 80, 81, 82 -> "chovendo"
-            95, 96, 99 -> "com tempestade"
-            else -> "tempo estável"
+    private fun openCamera() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestAllPermissions()
+            return
+        }
+        try {
+            takePictureLauncher.launch(null)
+            speakReply("Abrindo a câmera.")
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+            } catch (_: Exception) {
+                speakReply("Não foi possível abrir a câmera.")
+            }
         }
     }
 
-    private fun listInstalledApps() {
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
+    private fun sendMessageIntent() {
+        try {
+            val intent = if (draftMsgType == "sms") {
+                Intent(Intent.ACTION_SENDTO).apply {
+                    data = Uri.parse("smsto:$draftMsgPhone")
+                    putExtra("sms_body", draftMsgText)
+                }
+            } else {
+                val digits = draftMsgPhone.filter { it.isDigit() }
+                if (digits.isNotEmpty()) {
+                    Intent(Intent.ACTION_VIEW).apply {
+                        data = Uri.parse("https://wa.me/$digits?text=${Uri.encode(draftMsgText)}")
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, draftMsgText)
+                    }
+                }
+            }
+            startActivity(intent)
+            speakReply("Abrindo ${draftMsgType.uppercase(Locale.ROOT)} com a mensagem.")
+        } catch (_: Exception) {
+            speakReply("Não foi possível abrir o aplicativo de mensagem.")
         }
-        val apps = packageManager.queryIntentActivities(mainIntent, 0)
-            .mapNotNull { it.loadLabel(packageManager)?.toString()?.trim() }
-            .distinct()
-            .sorted()
-
-        val preview = apps.take(15).joinToString(", ")
-        speakAndShow("Encontrei ${apps.size} aplicativos. Exemplos: $preview.")
     }
 
-    private fun openAppByName(spokenName: String) {
+    private fun sendEmailIntent() {
+        try {
+            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                data = Uri.parse("mailto:")
+                if (draftEmailTo.contains("@")) {
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(draftEmailTo))
+                }
+                putExtra(Intent.EXTRA_SUBJECT, draftEmailSubject)
+                putExtra(Intent.EXTRA_TEXT, draftEmailBody)
+            }
+            startActivity(intent)
+            speakReply("Abrindo e-mail.")
+        } catch (_: Exception) {
+            speakReply("Não foi possível abrir o aplicativo de e-mail.")
+        }
+    }
+
+    private fun openApp(name: String) {
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
-        val matches = packageManager.queryIntentActivities(mainIntent, 0)
-        val found = matches.firstOrNull {
+        val match = packageManager.queryIntentActivities(mainIntent, 0).firstOrNull {
             val label = it.loadLabel(packageManager)?.toString()?.lowercase(Locale("pt", "BR")).orEmpty()
-            label.contains(spokenName) || spokenName.contains(label)
+            label.contains(name) || name.contains(label)
         }
-        if (found != null) {
-            val launchIntent = packageManager.getLaunchIntentForPackage(found.activityInfo.packageName)
-            if (launchIntent != null) {
-                startActivity(launchIntent)
-                speakAndShow("Abrindo ${found.loadLabel(packageManager)}.")
+        if (match != null) {
+            val launch = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
+            if (launch != null) {
+                startActivity(launch)
+                speakReply("Abrindo ${match.loadLabel(packageManager)}.")
                 return
             }
         }
-        speakAndShow("Não encontrei nenhum aplicativo chamado \"$spokenName\".")
+        speakReply("Não encontrei o aplicativo $name.")
     }
 
-    private fun listContacts() {
+    private fun readInstalledApps() {
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val names = packageManager.queryIntentActivities(mainIntent, 0)
+            .mapNotNull { it.loadLabel(packageManager)?.toString()?.trim() }
+            .distinct()
+            .sorted()
+            .take(12)
+        if (names.isEmpty()) {
+            speakReply("Não encontrei aplicativos.")
+        } else {
+            speakReply("Alguns aplicativos: ${names.joinToString(", ")}.")
+        }
+    }
+
+    private fun readContacts() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+            requestAllPermissions()
             return
         }
-        val names = mutableListOf<String>()
+        val list = mutableListOf<String>()
         contentResolver.query(
             ContactsContract.Contacts.CONTENT_URI,
             arrayOf(ContactsContract.Contacts.DISPLAY_NAME),
             null,
             null,
             "${ContactsContract.Contacts.DISPLAY_NAME} ASC"
-        )?.use { cursor ->
-            val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-            while (cursor.moveToNext() && names.size < 15) {
-                val n = if (idx >= 0) cursor.getString(idx) else null
-                if (!n.isNullOrBlank()) names.add(n)
+        )?.use { c ->
+            val idx = c.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
+            while (c.moveToNext() && list.size < 12) {
+                val n = if (idx >= 0) c.getString(idx) else null
+                if (!n.isNullOrBlank()) list.add(n)
             }
         }
-        if (names.isEmpty()) {
-            speakAndShow("Nenhum contato encontrado na agenda.")
+        if (list.isEmpty()) {
+            speakReply("Nenhum contato encontrado.")
         } else {
-            speakAndShow("Contatos: ${names.joinToString(", ")}.")
+            speakReply("Contatos: ${list.joinToString(", ")}.")
         }
     }
 
-    private fun findContactPhone(queryName: String): String? {
+    private fun lookupPhone(name: String): String? {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null
         }
         contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER
-            ),
+            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-            arrayOf("%$queryName%"),
+            arrayOf("%$name%"),
             null
-        )?.use { cursor ->
-            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-            if (cursor.moveToFirst() && numIdx >= 0) {
-                return cursor.getString(numIdx)
-            }
+        )?.use { c ->
+            val idx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            if (c.moveToFirst() && idx >= 0) return c.getString(idx)
         }
         return null
     }
 
-    private fun findContactEmail(queryName: String): String? {
-        if (queryName.contains("@")) return queryName.trim()
+    private fun lookupEmail(name: String): String? {
+        if (name.contains("@")) return name.trim()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null
         }
@@ -656,24 +830,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             ContactsContract.CommonDataKinds.Email.CONTENT_URI,
             arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
             "${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} LIKE ?",
-            arrayOf("%$queryName%"),
+            arrayOf("%$name%"),
             null
-        )?.use { cursor ->
-            val mailIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
-            if (cursor.moveToFirst() && mailIdx >= 0) {
-                return cursor.getString(mailIdx)
-            }
+        )?.use { c ->
+            val idx = c.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
+            if (c.moveToFirst() && idx >= 0) return c.getString(idx)
         }
         return null
-    }
-
-    private fun extractDigits(text: String): String = text.filter { it.isDigit() }
-
-    private fun containsMathExpression(text: String): Boolean {
-        return text.contains("mais") || text.contains("menos") ||
-            text.contains("vezes") || text.contains("dividido") ||
-            text.contains("+") || text.contains("-") ||
-            text.contains("*") || text.contains("/") || text.contains("x")
     }
 
     private fun evaluateSimpleMath(input: String): Double? {
@@ -685,24 +848,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .replace("dividido por", "/")
             .replace("dividido", "/")
             .replace(",", ".")
-            .trim()
-
         val tokens = mutableListOf<String>()
-        val current = StringBuilder()
+        val sb = StringBuilder()
         for (ch in cleaned) {
             if (ch.isDigit() || ch == '.') {
-                current.append(ch)
+                sb.append(ch)
             } else if (ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == 'x') {
-                if (current.isNotEmpty()) {
-                    tokens.add(current.toString())
-                    current.clear()
+                if (sb.isNotEmpty()) {
+                    tokens.add(sb.toString())
+                    sb.clear()
                 }
                 tokens.add(if (ch == 'x') "*" else ch.toString())
             }
         }
-        if (current.isNotEmpty()) {
-            tokens.add(current.toString())
-        }
+        if (sb.isNotEmpty()) tokens.add(sb.toString())
         if (tokens.size < 3) return null
 
         var acc = tokens[0].toDoubleOrNull() ?: return null
@@ -722,18 +881,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return acc
     }
 
-    private fun speakAndShow(message: String) {
-        tvResponse.text = message
+    private fun speakReply(text: String) {
+        tvSpokenSubtitle.text = text
         if (ttsReady) {
-            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
+            isSpeakingTts = true
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_speech")
+        } else if (isAwake) {
+            scheduleContinuousListen(350L)
         }
     }
 
-    private fun refreshStatusUi() {
-        val listenState = if (isAwake) "Acordado" else "Dormindo"
-        val svcState = if (MaxBackgroundService.isRunning) "Ativo" else "Parado"
-        val accState = if (MaxAccessibilityService.isRunning) "Ativa" else "Inativa"
-        tvStatus.text = getString(R.string.status_detail, listenState, svcState, accState)
+    private fun updateUiMode() {
+        if (isAwake) {
+            tvModeLabel.text = getString(R.string.mode_awake)
+        } else {
+            tvModeLabel.text = getString(R.string.mode_sleeping)
+            tvSpokenSubtitle.text = getString(R.string.hint_wake)
+        }
     }
 
     companion object {
