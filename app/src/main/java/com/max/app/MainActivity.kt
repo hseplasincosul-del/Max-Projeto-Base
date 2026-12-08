@@ -67,9 +67,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningEnabled = true
+    private var isAwakeSession = true
     private var isRecognizing = false
     private var isBusyRequest = false
     private var handledCurrentUtterance = false
+    private var consecutiveErrors = 0
+    private var lastListenStartMs = 0L
+    private var busySinceMs = 0L
     private var pendingAfterPermissionsAction: (() -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -85,23 +89,44 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         Você é o Max, um assistente pessoal em português do Brasil.
         Fale como uma pessoa real conversando no dia a dia: tom leve, humano, natural, fluido e direto, sem soar robótico ou formal demais.
         Regras:
-        1. Não use markdown, asteriscos, listas ou emojis.
-        2. Seja breve (1 a 2 frases curtas), ideal para ouvir em voz alta.
-        3. Nunca invente informações em tempo real; se não souber ou não tiver dado ao vivo, diga de forma simples e natural.
+        1. Não use markdown, asteriscos, listas, tópicos ou emojis.
+        2. Responda de forma clara e natural (em geral 1 a 3 frases curtas), ideal para ouvir em voz alta.
+        3. Nunca invente informações em tempo real; se não tiver dado ao vivo ou não souber, diga de forma simples e direta.
     """.trimIndent()
 
     private val cameraCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        releaseBusyState()
         if (result.resultCode == Activity.RESULT_OK) {
             val photoBitmap = result.data?.extras?.get("data") as? Bitmap
             if (photoBitmap != null) {
-                speakAndShow("Foto tirada com sucesso.")
+                speakAndShow("Foto tirada.")
             } else {
                 speakAndShow("Foto capturada.")
             }
         } else {
-            speakAndShow("A captura da foto foi cancelada.")
+            speakAndShow("Ok, cancelei a foto.")
+        }
+    }
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            if (isBusyRequest && busySinceMs > 0L && (now - busySinceMs) > 18000L) {
+                releaseBusyState()
+                if (isListeningEnabled && !isSpeaking) {
+                    recreateSpeechRecognizer()
+                    scheduleNextListen(200L)
+                }
+            } else if (isListeningEnabled && isAwakeSession && !isSpeaking && !isBusyRequest) {
+                val stalledRecognizing = isRecognizing && lastListenStartMs > 0L && (now - lastListenStartMs) > 9500L
+                if (stalledRecognizing || (!isRecognizing && speechRecognizer == null)) {
+                    recreateSpeechRecognizer()
+                    scheduleNextListen(200L)
+                }
+            }
+            mainHandler.postDelayed(this, 2000L)
         }
     }
 
@@ -160,13 +185,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         requestCorePermissionsAndStart {
-            initSpeechRecognizer()
+            recreateSpeechRecognizer()
             scheduleNextListen(250L)
         }
 
         if (isListeningEnabled) {
             MaxBackgroundService.start(this)
         }
+
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.postDelayed(watchdogRunnable, 2000L)
+    }
+
+    private fun markBusy() {
+        isBusyRequest = true
+        busySinceMs = System.currentTimeMillis()
+    }
+
+    private fun releaseBusyState() {
+        isBusyRequest = false
+        busySinceMs = 0L
     }
 
     private fun requiredCorePermissions(): Array<String> {
@@ -200,6 +238,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (hasPermission(permission)) {
                     onGranted()
                 } else {
+                    releaseBusyState()
                     speakAndShow(onDeniedMessage)
                 }
             }
@@ -217,6 +256,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val audioGranted = hasPermission(Manifest.permission.RECORD_AUDIO)
             if (!audioGranted) {
                 isListeningEnabled = false
+                isAwakeSession = false
                 btnToggleListen.text = "Retomar escuta"
                 MaxBackgroundService.stop(this)
                 tvStatus.text = "Permissão de microfone negada."
@@ -225,14 +265,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             if (speechRecognizer == null) {
-                initSpeechRecognizer()
+                recreateSpeechRecognizer()
             }
 
             val action = pendingAfterPermissionsAction
             pendingAfterPermissionsAction = null
             if (action != null) {
                 action.invoke()
-            } else if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+            } else if (isListeningEnabled && isAwakeSession && !isSpeaking && !isBusyRequest) {
                 scheduleNextListen(250L)
             }
         }
@@ -244,7 +284,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
         }
         isSpeaking = false
-        if (isListeningEnabled && !isBusyRequest) {
+        releaseBusyState()
+        if (isListeningEnabled && isAwakeSession) {
             tvStatus.text = "Te ouvindo..."
             scheduleNextListen(150L)
         }
@@ -278,62 +319,124 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun toggleListeningState() {
-        if (isListeningEnabled) {
-            isListeningEnabled = false
-            btnToggleListen.text = "Retomar escuta"
-            stopContinuousListening()
-            MaxBackgroundService.stop(this)
+    private fun setSleepModeVisual(sleeping: Boolean) {
+        if (sleeping) {
+            btnToggleListen.text = "Acordar Max"
             rotateOuterAnimator?.pause()
             rotateInnerAnimator?.pause()
             pulseAnimator?.pause()
             viewOrb.alpha = 0.25f
             ringOuter.alpha = 0.3f
             ringInner.alpha = 0.25f
-            tvStatus.text = "Escuta pausada (toque no portal para ativar)"
         } else {
-            isListeningEnabled = true
-            btnToggleListen.text = "Pausar escuta"
+            btnToggleListen.text = "Colocar pra dormir"
             viewOrb.alpha = 1.0f
             ringOuter.alpha = 1.0f
             ringInner.alpha = 0.75f
             rotateOuterAnimator?.resume()
             rotateInnerAnimator?.resume()
             pulseAnimator?.resume()
-            MaxBackgroundService.start(this)
+        }
+    }
+
+    private fun putMaxToSleep(speakConfirmation: Boolean = true) {
+        isAwakeSession = false
+        isListeningEnabled = false
+        releaseBusyState()
+        stopListeningOnly()
+        MaxBackgroundService.stop(this)
+        setSleepModeVisual(true)
+        if (speakConfirmation) {
+            speakAndShow("Beleza, vou dormir. Quando quiser, é só falar Acorda, Max.")
+        } else {
+            tvStatus.text = "Dormindo. Diga \"Acorda, Max\" ou toque no portal."
+        }
+    }
+
+    private fun wakeMaxUp(speakConfirmation: Boolean = true, initialGreeting: String = "") {
+        isListeningEnabled = true
+        isAwakeSession = true
+        releaseBusyState()
+        consecutiveErrors = 0
+        MaxBackgroundService.start(this)
+        setSleepModeVisual(false)
+        recreateSpeechRecognizer()
+        if (speakConfirmation) {
+            val msg = if (initialGreeting.isNotBlank()) {
+                "${initialGreeting}Estou acordado, pode falar."
+            } else {
+                "Acordei, pode falar."
+            }
+            speakAndShow(msg)
+        } else {
             tvStatus.text = "Te ouvindo..."
             scheduleNextListen(180L)
+        }
+    }
+
+    private fun toggleListeningState() {
+        if (isListeningEnabled && isAwakeSession) {
+            putMaxToSleep(speakConfirmation = true)
+        } else {
+            wakeMaxUp(speakConfirmation = true)
         }
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
-            tts?.setSpeechRate(1.03f)
-            tts?.setPitch(0.98f)
+            selectNaturalPortugueseVoice()
+            tts?.setSpeechRate(1.02f)
+            tts?.setPitch(0.97f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     isSpeaking = true
-                    stopContinuousListening()
+                    stopListeningOnly()
                 }
 
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
-                    if (isListeningEnabled && !isBusyRequest) {
+                    if (isListeningEnabled && isAwakeSession && !isBusyRequest) {
                         runOnUiThread { tvStatus.text = "Te ouvindo..." }
-                        scheduleNextListen(250L)
+                        scheduleNextListen(220L)
+                    } else if (!isAwakeSession) {
+                        runOnUiThread { tvStatus.text = "Dormindo. Diga \"Acorda, Max\" ou toque no portal." }
                     }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     isSpeaking = false
-                    if (isListeningEnabled && !isBusyRequest) {
-                        scheduleNextListen(350L)
+                    if (isListeningEnabled && isAwakeSession && !isBusyRequest) {
+                        scheduleNextListen(320L)
                     }
                 }
             })
+        }
+    }
+
+    private fun selectNaturalPortugueseVoice() {
+        try {
+            val voices = tts?.voices ?: return
+            val ptVoices = voices.filter { v ->
+                v.locale?.language?.equals("pt", ignoreCase = true) == true
+            }
+            if (ptVoices.isEmpty()) return
+
+            val preferred = ptVoices.firstOrNull { v ->
+                val nameLower = v.name.lowercase(Locale.ROOT)
+                !v.isNetworkConnectionRequired && (
+                    nameLower.contains("pt-br") ||
+                        nameLower.contains("brasil") ||
+                        nameLower.contains("network") ||
+                        nameLower.contains("neural") ||
+                        nameLower.contains("wavenet")
+                    )
+            } ?: ptVoices.first()
+
+            tts?.voice = preferred
+        } catch (_: Exception) {
         }
     }
 
@@ -357,8 +460,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs.edit().putString(keyPreferencesNotes, note.trim()).apply()
     }
 
-    private fun initSpeechRecognizer() {
-        if (speechRecognizer != null) return
+    private fun recreateSpeechRecognizer() {
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+        isRecognizing = false
+
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             tvStatus.text = "Reconhecimento de voz indisponível."
             return
@@ -369,12 +478,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     isRecognizing = true
                     handledCurrentUtterance = false
+                    lastListenStartMs = System.currentTimeMillis()
                 }
 
                 override fun onBeginningOfSpeech() {}
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                    if (isListeningEnabled && isAwakeSession && !isSpeaking && !isBusyRequest) {
                         val boost = 1.0f + (rmsdB.coerceIn(0f, 12f) * 0.035f)
                         viewOrb.scaleX = boost
                         viewOrb.scaleY = boost
@@ -399,12 +509,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     viewOrb.scaleY = 1.0f
                     orbGlowPulse.scaleX = 1.0f
                     orbGlowPulse.scaleY = 1.0f
-                    if (isListeningEnabled && !isSpeaking && !isBusyRequest && !handledCurrentUtterance) {
+
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        consecutiveErrors = 0
+                    } else {
+                        consecutiveErrors++
+                    }
+
+                    if (consecutiveErrors >= 3) {
+                        consecutiveErrors = 0
+                        recreateSpeechRecognizer()
+                    }
+
+                    if (isListeningEnabled && isAwakeSession && !isSpeaking && !isBusyRequest && !handledCurrentUtterance) {
                         val delay = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 200L
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
-                            else -> 550L
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 180L
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 650L
+                            else -> 450L
                         }
                         scheduleNextListen(delay)
                     }
@@ -412,6 +534,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onResults(results: Bundle?) {
                     isRecognizing = false
+                    consecutiveErrors = 0
                     viewOrb.scaleX = 1.0f
                     viewOrb.scaleY = 1.0f
                     orbGlowPulse.scaleX = 1.0f
@@ -424,19 +547,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     if (bestMatch.isNotBlank()) {
                         handledCurrentUtterance = true
                         handleSpokenInput(bestMatch)
-                    } else if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-                        scheduleNextListen(200L)
+                    } else if (isListeningEnabled && isAwakeSession && !isSpeaking && !isBusyRequest) {
+                        scheduleNextListen(180L)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
                     val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     val partialText = partials.firstOrNull()?.trim().orEmpty()
-                    if (partialText.isNotBlank() && !isSpeaking && !isBusyRequest) {
-                        val normalized = normalizeText(partialText)
-                        if (hasWakeWord(normalized)) {
-                            runOnUiThread { tvStatus.text = partialText }
-                        }
+                    if (partialText.isNotBlank() && isAwakeSession && !isSpeaking && !isBusyRequest) {
+                        runOnUiThread { tvStatus.text = partialText }
                     }
                 }
 
@@ -449,8 +569,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (candidates.isEmpty()) return ""
         for (item in candidates) {
             val trimmed = item.trim()
-            if (trimmed.isNotBlank() && hasWakeWord(normalizeText(trimmed))) {
-                return trimmed
+            if (trimmed.isNotBlank()) {
+                val norm = normalizeText(trimmed)
+                if (isWakeTrigger(norm) || isSleepTrigger(norm) || hasWakeWord(norm)) {
+                    return trimmed
+                }
             }
         }
         return candidates.first().trim()
@@ -462,20 +585,40 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return noAccents.lowercase(ptBrLocale).trim()
     }
 
+    private fun isWakeTrigger(normalizedText: String): Boolean {
+        return normalizedText.contains("acorda max") ||
+            normalizedText.contains("acorda macks") ||
+            normalizedText.contains("acorda maks") ||
+            normalizedText.contains("acordar max")
+    }
+
+    private fun isSleepTrigger(normalizedText: String): Boolean {
+        return normalizedText.contains("hora de dormir") ||
+            normalizedText.contains("vai dormir") ||
+            normalizedText.contains("pode dormir") ||
+            normalizedText.contains("dormir max")
+    }
+
     private fun hasWakeWord(normalizedText: String): Boolean {
         return Regex("\\b(max|macks|maks)\\b").containsMatchIn(normalizedText)
     }
 
     private fun scheduleNextListen(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
-        if (!isListeningEnabled || isSpeaking || isBusyRequest) return
+        mainHandler.postDelayed(watchdogRunnable, 2000L)
+
+        if (!isListeningEnabled || !isAwakeSession || isSpeaking || isBusyRequest) return
 
         mainHandler.postDelayed({
-            if (!isListeningEnabled || isSpeaking || isBusyRequest || isRecognizing) return@postDelayed
+            if (!isListeningEnabled || !isAwakeSession || isSpeaking || isBusyRequest) return@postDelayed
             if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return@postDelayed
 
             if (speechRecognizer == null) {
-                initSpeechRecognizer()
+                recreateSpeechRecognizer()
+            }
+
+            if (isRecognizing) {
+                recreateSpeechRecognizer()
             }
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -483,23 +626,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
             }
 
             try {
                 isRecognizing = true
                 handledCurrentUtterance = false
+                lastListenStartMs = System.currentTimeMillis()
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
                 isRecognizing = false
-                scheduleNextListen(700L)
+                recreateSpeechRecognizer()
+                scheduleNextListen(500L)
             }
         }, delayMs)
     }
 
-    private fun stopContinuousListening() {
+    private fun stopListeningOnly() {
         mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.postDelayed(watchdogRunnable, 2000L)
         isRecognizing = false
         try {
             speechRecognizer?.stopListening()
@@ -511,10 +657,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun handleSpokenInput(spokenText: String) {
         val normalized = normalizeText(spokenText)
 
-        if (!hasWakeWord(normalized)) {
-            if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-                scheduleNextListen(180L)
+        if (isSleepTrigger(normalized)) {
+            putMaxToSleep(speakConfirmation = true)
+            return
+        }
+
+        if (isWakeTrigger(normalized)) {
+            val greetingPrefix = when {
+                normalized.contains("bom dia") -> "Bom dia! "
+                normalized.contains("boa tarde") -> "Boa tarde! "
+                normalized.contains("boa noite") -> "Boa noite! "
+                else -> ""
             }
+            val afterWake = spokenText
+                .replace(Regex("(?iu).*?(acorda|acordar)[,\\s]+(max|macks|maks)"), "")
+                .trim(',', ' ', '.', '?', '!')
+
+            if (afterWake.isBlank()) {
+                wakeMaxUp(speakConfirmation = true, initialGreeting = greetingPrefix)
+                return
+            }
+
+            wakeMaxUp(speakConfirmation = false)
+            processActiveCommand(afterWake, greetingPrefix)
+            return
+        }
+
+        if (!isListeningEnabled || !isAwakeSession) {
             return
         }
 
@@ -525,12 +694,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             else -> ""
         }
 
-        val commandOnly = spokenText
+        val cleanedCommand = spokenText
             .replace(Regex("(?iu)\\b(bom dia|boa tarde|boa noite),?\\s*(max|macks|maks)\\b"), "")
             .replace(Regex("(?iu)\\b(max|macks|maks)\\b"), "")
             .trim(',', ' ', '.', '?', '!')
 
-        if (commandOnly.isBlank()) {
+        if (cleanedCommand.isBlank()) {
             val reply = if (greetingPrefix.isNotBlank()) {
                 "${greetingPrefix}Como posso te ajudar?"
             } else {
@@ -540,18 +709,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
+        processActiveCommand(cleanedCommand, greetingPrefix)
+    }
+
+    private fun processActiveCommand(commandOnly: String, greetingPrefix: String) {
         if (handleLocalCommand(commandOnly, greetingPrefix)) {
             return
         }
 
         val apiKey = getSavedApiKey()
         if (apiKey.isBlank()) {
-            speakAndShow("${greetingPrefix}Coloque sua chave da API na engrenagem ali em cima pra eu conversar.")
+            speakAndShow("${greetingPrefix}Coloque sua chave da API na engrenagem ali em cima pra eu pesquisar e responder.")
             return
         }
 
-        isBusyRequest = true
-        stopContinuousListening()
+        markBusy()
+        stopListeningOnly()
         tvStatus.text = "Só um segundo..."
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
@@ -587,6 +760,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 onGranted = {
                     val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     if (intent.resolveActivity(packageManager) != null) {
+                        markBusy()
+                        stopListeningOnly()
                         speakAndShow("${greetingPrefix}Abrindo a câmera.")
                         cameraCaptureLauncher.launch(intent)
                     } else {
@@ -667,8 +842,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ensurePermission(
             Manifest.permission.ACCESS_FINE_LOCATION,
             onGranted = {
-                isBusyRequest = true
-                stopContinuousListening()
+                markBusy()
+                stopListeningOnly()
                 tvStatus.text = "Buscando localização..."
                 Thread {
                     val loc = getBestDeviceLocation()
@@ -679,7 +854,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         "${greetingPrefix}Não consegui pegar sua localização agora. Veja se o GPS está ligado."
                     }
                     runOnUiThread {
-                        isBusyRequest = false
+                        releaseBusyState()
                         speakAndShow(msg)
                     }
                 }.start()
@@ -692,15 +867,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ensurePermission(
             Manifest.permission.ACCESS_FINE_LOCATION,
             onGranted = {
-                isBusyRequest = true
-                stopContinuousListening()
+                markBusy()
+                stopListeningOnly()
                 tvStatus.text = "Vendo o clima..."
                 Thread {
                     try {
                         val loc = getBestDeviceLocation()
                         if (loc == null) {
                             runOnUiThread {
-                                isBusyRequest = false
+                                releaseBusyState()
                                 speakAndShow("${greetingPrefix}Não consegui ler o GPS agora. Veja se a localização está ativada.")
                             }
                             return@Thread
@@ -720,7 +895,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                         if (code !in 200..299) {
                             runOnUiThread {
-                                isBusyRequest = false
+                                releaseBusyState()
                                 speakAndShow("${greetingPrefix}Não consegui consultar o clima agora.")
                             }
                             return@Thread
@@ -739,12 +914,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
 
                         runOnUiThread {
-                            isBusyRequest = false
+                            releaseBusyState()
                             speakAndShow(msg)
                         }
                     } catch (_: Exception) {
                         runOnUiThread {
-                            isBusyRequest = false
+                            releaseBusyState()
                             speakAndShow("${greetingPrefix}Tive um problema para buscar o clima agora.")
                         }
                     }
@@ -820,7 +995,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 if (code !in 200..299) {
                     runOnUiThread {
-                        isBusyRequest = false
+                        releaseBusyState()
                         speakAndShow("${greetingPrefix}Não consegui responder agora.")
                     }
                     return@Thread
@@ -841,12 +1016,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não entendi direito, pode repetir?"
 
                 runOnUiThread {
-                    isBusyRequest = false
+                    releaseBusyState()
                     speakAndShow(finalText)
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    isBusyRequest = false
+                    releaseBusyState()
                     speakAndShow("${greetingPrefix}Sem conexão no momento, tenta de novo já já.")
                 }
             }
@@ -857,16 +1032,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tvStatus.text = text
         if (isTtsReady) {
             isSpeaking = true
-            stopContinuousListening()
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
-        } else if (isListeningEnabled && !isBusyRequest) {
-            scheduleNextListen(250L)
+            stopListeningOnly()
+            val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
+            if (res != TextToSpeech.SUCCESS) {
+                isSpeaking = false
+                if (isListeningEnabled && isAwakeSession && !isBusyRequest) {
+                    scheduleNextListen(220L)
+                }
+            }
+        } else if (isListeningEnabled && isAwakeSession && !isBusyRequest) {
+            scheduleNextListen(220L)
         }
     }
 
     override fun onPause() {
         super.onPause()
-        stopContinuousListening()
+        stopListeningOnly()
         rotateOuterAnimator?.pause()
         rotateInnerAnimator?.pause()
         pulseAnimator?.pause()
@@ -874,27 +1055,37 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        if (isListeningEnabled) {
-            rotateOuterAnimator?.resume()
-            rotateInnerAnimator?.resume()
-            pulseAnimator?.resume()
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.postDelayed(watchdogRunnable, 2000L)
+        if (isListeningEnabled && isAwakeSession) {
+            setSleepModeVisual(false)
             MaxBackgroundService.start(this)
             if (!isSpeaking && !isBusyRequest) {
-                scheduleNextListen(250L)
+                recreateSpeechRecognizer()
+                scheduleNextListen(220L)
             }
+        } else if (!isAwakeSession) {
+            setSleepModeVisual(true)
         }
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         rotateOuterAnimator?.cancel()
         rotateInnerAnimator?.cancel()
         pulseAnimator?.cancel()
-        stopContinuousListening()
+        stopListeningOnly()
         MaxBackgroundService.stop(this)
-        speechRecognizer?.destroy()
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
         speechRecognizer = null
-        tts?.stop()
-        tts?.shutdown()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 }
