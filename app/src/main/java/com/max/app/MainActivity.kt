@@ -101,6 +101,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var draftEmailBody: String = ""
 
     private var awaitingWhatsAppMessage: Boolean = false
+    private var awaitingWhatsAppCallContact: Boolean = false
     private var draftWhatsAppTarget: String = ""
     private var draftWhatsAppPhone: String = ""
     private var draftWhatsAppMessage: String = ""
@@ -228,6 +229,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         awaitingAlarmTime = false
         awaitingEmailField = null
         awaitingWhatsAppMessage = false
+        awaitingWhatsAppCallContact = false
         pendingActionType = null
     }
 
@@ -752,7 +754,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun isAffirmative(norm: String): Boolean {
         return norm == "sim" || norm.startsWith("sim ") || norm.contains("pode enviar") ||
             norm.contains("pode mandar") || norm.contains("pode ligar") || norm.contains("confirmo") ||
-            norm.contains("manda ver") || norm.contains("isso")
+            norm.contains("manda ver") || norm.contains("isso") || norm.endsWith(" enviar") ||
+            norm.endsWith(" ligar")
     }
 
     private fun isNegative(norm: String): Boolean {
@@ -793,6 +796,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
                 return
             }
+        }
+
+        // Aguardando contato para ligação no WhatsApp
+        if (awaitingWhatsAppCallContact) {
+            awaitingWhatsAppCallContact = false
+            ensurePermission(
+                Manifest.permission.READ_CONTACTS,
+                onGranted = {
+                    val match = findContactByNameOrAlias(commandOnly)
+                    if (match != null) {
+                        pendingCallName = match.displayName
+                        pendingCallPhone = match.phoneDigits
+                        pendingActionType = "whatsapp_call"
+                        speakAndShow("${greetingPrefix}Quer que eu inicie a ligação no WhatsApp para ${match.displayName}?")
+                    } else {
+                        speakAndShow("${greetingPrefix}Não encontrei $commandOnly nos seus contatos.")
+                    }
+                },
+                onDeniedMessage = "${greetingPrefix}Preciso da permissão de contatos para buscar quem você quer chamar."
+            )
+            return
         }
 
         // Aguardando horário para colocar o alarme
@@ -931,6 +955,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (cmdLower.contains("ligar") && cmdLower.contains("whatsapp")) {
             val rawTarget = extractCallTargetName(command)
             if (rawTarget.isBlank()) {
+                awaitingWhatsAppCallContact = true
                 speakAndShow("${greetingPrefix}Para quem você quer ligar no WhatsApp?")
                 return true
             }
@@ -944,7 +969,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         pendingActionType = "whatsapp_call"
                         speakAndShow("${greetingPrefix}Quer que eu inicie a ligação no WhatsApp para ${match.displayName}?")
                     } else {
-                        speakAndShow("${greetingPrefix}Não encontrei $rawTarget nos seus contatos.")
+                        awaitingWhatsAppCallContact = true
+                        speakAndShow("${greetingPrefix}Não encontrei $rawTarget nos contatos. Qual o nome exato do contato?")
                     }
                 },
                 onDeniedMessage = "${greetingPrefix}Preciso da permissão de contatos para buscar quem você quer chamar."
@@ -960,7 +986,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 ensurePermission(
                     Manifest.permission.READ_CONTACTS,
                     onGranted = {
-                        val match = findContactByNameOrAlias(targetName)
+                        val match = if (targetName.isNotBlank()) findContactByNameOrAlias(targetName) else null
+                        if (targetName.isNotBlank() && match == null) {
+                            speakAndShow("${greetingPrefix}Não encontrei $targetName nos seus contatos.")
+                            return@ensurePermission
+                        }
                         draftWhatsAppTarget = match?.displayName ?: targetName
                         draftWhatsAppPhone = match?.phoneDigits.orEmpty()
                         if (msgText.isNotBlank()) {
