@@ -6,9 +6,11 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@drawable/ic_launcher_max"
+        android:roundIcon="@drawable/ic_launcher_max"
         android:label="Max"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
+        android:theme="@style/Theme.AppCompat.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true">
