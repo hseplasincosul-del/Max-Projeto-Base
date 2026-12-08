@@ -15,15 +15,11 @@ import androidx.core.app.NotificationCompat
 class MaxBackgroundService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "max_foreground_channel"
+        const val CHANNEL_ID = "max_background_channel"
         const val NOTIFICATION_ID = 1001
-        const val ACTION_START = "com.max.app.action.START_SERVICE"
-        const val ACTION_STOP = "com.max.app.action.STOP_SERVICE"
 
         fun start(context: Context) {
-            val intent = Intent(context, MaxBackgroundService::class.java).apply {
-                action = ACTION_START
-            }
+            val intent = Intent(context, MaxBackgroundService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -32,46 +28,31 @@ class MaxBackgroundService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, MaxBackgroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            val intent = Intent(context, MaxBackgroundService::class.java)
+            context.stopService(intent)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        val notification = buildNotification("Max ativo em segundo plano")
+        val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else {
-                0
-            }
-            startForeground(NOTIFICATION_ID, notification, foregroundType)
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onDestroy() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        super.onDestroy()
-    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -80,14 +61,14 @@ class MaxBackgroundService : Service() {
                 "Serviço do Max",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantém o serviço do Max em primeiro plano"
+                description = "Mantém o assistente Max ativo em segundo plano"
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -95,16 +76,15 @@ class MaxBackgroundService : Service() {
             this,
             0,
             openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_max)
             .setContentTitle("Max")
-            .setContentText(statusText)
+            .setContentText("Assistente ativo em segundo plano")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .setSilent(true)
             .build()
     }
 }
