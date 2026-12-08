@@ -804,9 +804,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         try {
             if (capturePhoto) {
                 takePictureLauncher.launch(null)
-                val desc = when {
-                    useFrontCamera -> "Abrindo a câmera frontal para tirar uma selfie."
-                    else -> "Abrindo a câmera traseira para tirar uma foto."
+                val desc = if (useFrontCamera) {
+                    "Abrindo a câmera frontal para tirar uma selfie."
+                } else {
+                    "Abrindo a câmera traseira para tirar uma foto."
                 }
                 speakReply(desc)
             } else {
@@ -948,9 +949,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
             mainHandler.postDelayed({ dispatchMediaPlayKey() }, 1400L)
             mainHandler.postDelayed({ dispatchMediaPlayKey() }, 2800L)
-            MaxBackgroundService.instance?.let {
-                MaxAccessibilityService.instance?.scheduleSpotifyPlayClick(1200L)
-            }
+            MaxAccessibilityService.instance?.scheduleSpotifyPlayClick(1200L)
 
             val reply = when {
                 isPlaylist && artistName.isNotEmpty() -> "Buscando e tocando a playlist $itemName de $artistName no Spotify."
