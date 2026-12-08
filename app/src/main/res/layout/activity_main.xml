@@ -1,104 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#060D1A"
-    android:fillViewport="true">
+    android:background="#050A14">
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#050A14" />
+
+    <ImageButton
+        android:id="@+id/btnApiKey"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="20dp"
+        android:layout_marginEnd="20dp"
+        android:background="#1A4FC3F7"
+        android:contentDescription="@string/btn_api_key_desc"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@android:drawable/ic_menu_manage"
+        android:tint="#80D8FF" />
 
     <LinearLayout
+        android:id="@+id/voiceStage"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
+        android:layout_gravity="center"
+        android:gravity="center"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="28dp">
+
+        <View
+            android:id="@+id/orbPulse"
+            android:layout_width="136dp"
+            android:layout_height="136dp"
+            android:background="#2200E5FF" />
 
         <TextView
-            android:id="@+id/tvTitle"
+            android:id="@+id/tvModeLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/max_panel_title"
-            android:textColor="#FFFFFF"
-            android:textSize="22sp"
+            android:layout_marginTop="24dp"
+            android:letterSpacing="0.14"
+            android:text="@string/mode_sleeping"
+            android:textColor="#80D8FF"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="#101C33"
-            android:padding="12dp"
-            android:text="@string/status_initial"
-            android:textColor="#E3F2FD"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/tvLastCommand"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="#101C33"
-            android:padding="12dp"
-            android:text="@string/last_command_default"
-            android:textColor="#90CAF9"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/tvResponse"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="#0B1528"
-            android:minHeight="110dp"
-            android:padding="14dp"
-            android:text="@string/response_default"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
-
-        <LinearLayout
+            android:id="@+id/tvSpokenSubtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnWakeMax"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:text="@string/btn_wake_max" />
-
-            <Button
-                android:id="@+id/btnSleepMax"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="@string/btn_sleep_max" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/btnListenNow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/btn_listen_now" />
-
-        <Button
-            android:id="@+id/btnPermissions"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/btn_permissions" />
-
-        <Button
-            android:id="@+id/btnAccessibility"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/btn_accessibility" />
+            android:gravity="center"
+            android:minHeight="64dp"
+            android:text="@string/hint_wake"
+            android:textColor="#E6F4FF"
+            android:textSize="17sp" />
 
     </LinearLayout>
-</ScrollView>
+
+</FrameLayout>
