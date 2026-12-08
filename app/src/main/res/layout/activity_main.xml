@@ -4,14 +4,14 @@
     android:layout_height="match_parent"
     android:gravity="center"
     android:orientation="vertical"
-    android:padding="24dp">
+    android:padding="20dp">
 
     <TextView
         android:id="@+id/tvStatus"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Max pronto. Diga 'Bom dia, Max' ou toque no botão."
-        android:textAlignment="center"
+        android:gravity="center"
+        android:text="Max pronto. Diga 'Bom dia, Max' ou toque em Ouvir Max."
         android:textSize="18sp" />
 
     <Button
@@ -20,5 +20,21 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="20dp"
         android:text="Ouvir Max" />
+
+    <EditText
+        android:id="@+id/etApiKey"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:hint="Cole aqui sua Gemini API Key"
+        android:inputType="textPassword"
+        android:padding="10dp" />
+
+    <Button
+        android:id="@+id/btnSaveKey"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Salvar API Key" />
 
 </LinearLayout>
