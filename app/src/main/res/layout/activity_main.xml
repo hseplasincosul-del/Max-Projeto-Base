@@ -2,7 +2,8 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#080D18"
+    android:background="#0B1020"
+    android:gravity="center_horizontal"
     android:orientation="vertical"
     android:padding="20dp">
 
@@ -16,12 +17,9 @@
             android:id="@+id/btnSettings"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
             android:padding="8dp"
             android:text="⚙"
-            android:textColor="#94A3B8"
+            android:textColor="#FFFFFF"
             android:textSize="22sp" />
     </LinearLayout>
 
@@ -30,113 +28,81 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:background="#111A2E"
+        android:background="#151E38"
         android:orientation="vertical"
-        android:padding="14dp"
+        android:padding="12dp"
         android:visibility="gone">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Chave da API Gemini"
-            android:textColor="#E2E8F0"
-            android:textSize="13sp"
-            android:textStyle="bold" />
 
         <EditText
             android:id="@+id/etApiKey"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="#0B1220"
-            android:hint="Cole sua API Key aqui"
+            android:hint="Chave da API Gemini"
             android:inputType="textPassword"
-            android:padding="10dp"
-            android:textColor="#F8FAFC"
-            android:textColorHint="#64748B"
-            android:textSize="14sp" />
+            android:textColor="#FFFFFF"
+            android:textColorHint="#8FA0C6" />
 
         <Button
             android:id="@+id/btnSaveKey"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="#1D4ED8"
-            android:text="Salvar chave"
-            android:textColor="#FFFFFF" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:orientation="vertical">
-
-        <FrameLayout
-            android:layout_width="240dp"
-            android:layout_height="240dp">
-
-            <View
-                android:id="@+id/orbGlowPulse"
-                android:layout_width="230dp"
-                android:layout_height="230dp"
-                android:layout_gravity="center"
-                android:alpha="0.3"
-                android:background="@android:drawable/ic_popup_sync"
-                android:backgroundTint="#2563EB" />
-
-            <View
-                android:id="@+id/ringOuter"
-                android:layout_width="196dp"
-                android:layout_height="196dp"
-                android:layout_gravity="center"
-                android:background="@android:drawable/ic_menu_rotate"
-                android:backgroundTint="#38BDF8" />
-
-            <View
-                android:id="@+id/ringInner"
-                android:layout_width="156dp"
-                android:layout_height="156dp"
-                android:layout_gravity="center"
-                android:alpha="0.75"
-                android:background="@android:drawable/ic_menu_rotate"
-                android:backgroundTint="#818CF8" />
-
-            <View
-                android:id="@+id/viewOrb"
-                android:layout_width="118dp"
-                android:layout_height="118dp"
-                android:layout_gravity="center"
-                android:background="@android:drawable/presence_online"
-                android:backgroundTint="#3B82F6"
-                android:clickable="true"
-                android:focusable="true" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:gravity="center"
-            android:minHeight="56dp"
-            android:text="Ouvindo..."
-            android:textColor="#F1F5F9"
-            android:textSize="18sp" />
+            android:layout_marginTop="8dp"
+            android:text="Salvar chave" />
     </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="240dp"
+        android:layout_height="240dp"
+        android:layout_marginTop="28dp">
+
+        <View
+            android:id="@+id/orbGlowPulse"
+            android:layout_width="210dp"
+            android:layout_height="210dp"
+            android:layout_gravity="center"
+            android:background="#2563EB"
+            android:alpha="0.3" />
+
+        <View
+            android:id="@+id/ringOuter"
+            android:layout_width="220dp"
+            android:layout_height="220dp"
+            android:layout_gravity="center"
+            android:background="#1E3A8A"
+            android:alpha="0.7" />
+
+        <View
+            android:id="@+id/ringInner"
+            android:layout_width="175dp"
+            android:layout_height="175dp"
+            android:layout_gravity="center"
+            android:background="#1D4ED8"
+            android:alpha="0.75" />
+
+        <View
+            android:id="@+id/viewOrb"
+            android:layout_width="130dp"
+            android:layout_height="130dp"
+            android:layout_gravity="center"
+            android:background="#38BDF8" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/tvStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:gravity="center"
+        android:padding="12dp"
+        android:text="Ouvindo..."
+        android:textColor="#F8FAFC"
+        android:textSize="18sp" />
 
     <Button
         android:id="@+id/btnToggleListen"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginTop="12dp"
-        android:layout_marginBottom="16dp"
-        android:backgroundTint="#1E293B"
-        android:paddingHorizontal="24dp"
-        android:paddingVertical="12dp"
-        android:text="Colocar pra dormir"
-        android:textColor="#F8FAFC" />
+        android:layout_marginTop="20dp"
+        android:text="Colocar pra dormir" />
 
 </LinearLayout>
