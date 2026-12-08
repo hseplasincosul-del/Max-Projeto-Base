@@ -12,7 +12,6 @@ import android.hardware.camera2.CameraCharacteristics
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -389,7 +388,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
             selectJarvisStyleVoice()
-            // Cadência levemente mais pausada e tom mais grave para soar mais sereno e controlado
             tts?.setSpeechRate(0.95f)
             tts?.setPitch(0.84f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
@@ -428,7 +426,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             if (ptVoices.isEmpty()) return
 
-            // Prioriza vozes mais encorpadas/calmas ou de maior qualidade disponíveis no aparelho
             val ranked = ptVoices.sortedByDescending { v ->
                 val name = v.name.lowercase(Locale.ROOT)
                 var score = 0
@@ -739,14 +736,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                     if (useFront) {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                        putExtra("android.intent.extras.USE_FRONT_CAMERA", true)
+                        putExtra("android.intent.extra.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
                         putExtra("android.service.quicksettings.extra.QS_TILE_CAMERA_LENS", "front")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            putExtra(MediaStore.EXTRA_CAMERA_FACING, CameraCharacteristics.LENS_FACING_FRONT)
-                        }
                     } else {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
+                        putExtra("android.intent.extras.USE_FRONT_CAMERA", false)
                     }
                 }
 
