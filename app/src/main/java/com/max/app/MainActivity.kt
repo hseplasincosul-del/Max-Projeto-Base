@@ -92,11 +92,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var busySinceMs = 0L
     private var pendingAfterPermissionsAction: (() -> Unit)? = null
 
-    // Estados de fluxo conversacional para ações
     private var awaitingAlarmTime: Boolean = false
     private var pendingAlarmLabel: String = "Max"
 
-    private var awaitingEmailField: String? = null // "subject" | "body"
+    private var awaitingEmailField: String? = null
     private var draftEmailTo: String = ""
     private var draftEmailSubject: String = ""
     private var draftEmailBody: String = ""
@@ -108,7 +107,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var draftWhatsAppPhone: String = ""
     private var draftWhatsAppMessage: String = ""
 
-    private var pendingActionType: String? = null // "whatsapp_msg" | "whatsapp_call" | "email"
+    private var pendingActionType: String? = null
     private var pendingCallName: String = ""
     private var pendingCallPhone: String = ""
 
@@ -781,7 +780,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun processActiveCommand(commandOnly: String, greetingPrefix: String) {
         val norm = normalizeText(commandOnly)
 
-        // Confirmação pendente para enviar WhatsApp, ligar ou e-mail
         if (pendingActionType != null) {
             if (isNegative(norm)) {
                 val actionLabel = when (pendingActionType) {
@@ -816,7 +814,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // Aguardando contato para ligação no WhatsApp
         if (awaitingWhatsAppCallContact) {
             awaitingWhatsAppCallContact = false
             val isVideo = pendingCallIsVideo
@@ -841,7 +838,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Aguardando horário para colocar o alarme
         if (awaitingAlarmTime) {
             if (isNegative(norm)) {
                 awaitingAlarmTime = false
@@ -858,7 +854,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Aguardando texto da mensagem do WhatsApp
         if (awaitingWhatsAppMessage) {
             awaitingWhatsAppMessage = false
             draftWhatsAppMessage = commandOnly
@@ -868,7 +863,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Aguardando assunto ou corpo do e-mail
         if (awaitingEmailField == "subject") {
             draftEmailSubject = commandOnly
             awaitingEmailField = "body"
@@ -904,7 +898,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun handleLocalCommand(command: String, greetingPrefix: String): Boolean {
         val cmdLower = normalizeText(command)
 
-        // Hora e data
         if (cmdLower.contains("que horas") || cmdLower == "horas" || cmdLower == "hora") {
             val horaFormatada = SimpleDateFormat("HH:mm", ptBrLocale).format(Date())
             speakAndShow("${greetingPrefix}Agora são $horaFormatada.")
@@ -917,7 +910,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Clima e localização
         if (cmdLower.contains("clima") || cmdLower.contains("tempo agora") || cmdLower.contains("previsao do tempo") || cmdLower.contains("temperatura")) {
             fetchCurrentWeather(greetingPrefix)
             return true
@@ -928,7 +920,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Tirar foto automaticamente sem depender de tocar no botão da câmera
         val wantsFrontCamera = cmdLower.contains("frontal") ||
             cmdLower.contains("selfie") ||
             cmdLower.contains("minha cara") ||
@@ -943,7 +934,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Calculadora e cálculos
         val mathResult = tryEvaluateMathExpression(cmdLower)
         if (mathResult != null) {
             speakAndShow("${greetingPrefix}O resultado é $mathResult.")
@@ -955,7 +945,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Despertador (pergunta a hora se não vier na frase, coloca hora ou cancela)
         if (cmdLower.contains("despertador") || cmdLower.contains("alarme")) {
             if (cmdLower.contains("cancelar") || cmdLower.contains("desativar") || cmdLower.contains("apagar")) {
                 dismissAlarmIntent(greetingPrefix)
@@ -973,7 +962,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Ligação normal ou ligação de vídeo no WhatsApp
         val isWhatsAppCallIntent = (cmdLower.contains("ligar") || cmdLower.contains("ligacao")) && cmdLower.contains("whatsapp")
         if (isWhatsAppCallIntent) {
             val isVideoCall = cmdLower.contains("video") || cmdLower.contains("chamada de video")
@@ -1006,7 +994,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Mensagem no WhatsApp (com confirmação antes de enviar)
         if (cmdLower.contains("whatsapp") || cmdLower.contains("zap")) {
             val parsedMsg = extractWhatsAppTargetAndMessage(command)
             if (parsedMsg != null) {
@@ -1049,7 +1036,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // E-mail (com confirmação antes de abrir para envio)
         if (cmdLower.contains("email") || cmdLower.contains("e-mail") || cmdLower.contains("correio")) {
             if (cmdLower.contains("assunto")) {
                 val subj = command.substringAfter("assunto", "").replace(Regex("(?iu)^\\s*(de|sobre|e|:|-)+\\s*"), "").trim()
@@ -1108,7 +1094,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Pesquisar na internet ou abrir navegador
         if (cmdLower.startsWith("pesquisar ") || cmdLower.startsWith("pesquise ") ||
             cmdLower.startsWith("buscar ") || cmdLower.startsWith("busque ") ||
             cmdLower.startsWith("procurar ") || cmdLower.contains("na internet") || cmdLower.contains("no google")
@@ -1128,7 +1113,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Notas rápidas locais
         if (cmdLower.startsWith("lembre que ") || cmdLower.startsWith("anote que ")) {
             val note = command.substringAfter("que ", "").trim()
             if (note.isNotBlank()) {
@@ -1154,8 +1138,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return false
     }
 
-    // --- Acessibilidade e ações automáticas ---
-
     private fun isAccessibilityServiceEnabled(): Boolean {
         val expectedComponent = "$packageName/${MaxAccessibilityService::class.java.name}"
         val enabledServices = Settings.Secure.getString(
@@ -1174,8 +1156,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
         }
     }
-
-    // --- Captura automática de foto via Camera2 ---
 
     private fun capturePhotoAutomatically(useFront: Boolean, greetingPrefix: String) {
         ensurePermission(
@@ -1354,8 +1334,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             null
         }
     }
-
-    // --- Contatos & Diferenciação de variações (mamãe / mãe / mamai etc.) ---
 
     private data class ContactMatch(
         val displayName: String,
@@ -1572,8 +1550,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- E-mail ---
-
     private fun openEmailApp(greetingPrefix: String) {
         val intent = Intent(Intent.ACTION_SENDTO).apply {
             data = Uri.parse("mailto:")
@@ -1611,8 +1587,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             startActivity(Intent.createChooser(fallback, "Enviar e-mail"))
         }
     }
-
-    // --- Calculadora e Cálculos ---
 
     private fun openCalculatorApp(greetingPrefix: String) {
         val intent = Intent(Intent.ACTION_MAIN).apply {
@@ -1679,8 +1653,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- Despertador ---
-
     private fun extractTimeFromText(normText: String): Pair<Int, Int>? {
         val hmMatch = Regex("\\b([01]?\\d|2[0-3])\\s*(?:h|horas|hora|:|e)\\s*([0-5]?\\d)?\\b").find(normText)
         if (hmMatch != null) {
@@ -1745,8 +1717,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // --- Internet / Navegador ---
-
     private fun openBrowserApp(greetingPrefix: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
         if (intent.resolveActivity(packageManager) != null) {
@@ -1771,8 +1741,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speakAndShow("${greetingPrefix}Erro ao iniciar a pesquisa.")
         }
     }
-
-    // --- Localização & Clima ---
 
     private fun getBestDeviceLocation(): Location? {
         val hasFine = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -1918,8 +1886,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             else -> "com tempo instável"
         }
     }
-
-    // --- Gemini ---
 
     private fun queryGemini(apiKey: String, prompt: String, greetingPrefix: String) {
         Thread {
