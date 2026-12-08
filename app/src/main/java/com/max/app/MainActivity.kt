@@ -68,8 +68,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val prefsName = "max_prefs"
     private val keyGeminiApi = "gemini_api_key"
+    private val keyPreferencesNotes = "user_preferences_notes"
     private val geminiModel = "gemini-3.5-flash-lite"
     private val ptBrLocale = Locale("pt", "BR")
+
+    private val maxSystemInstruction = """
+        Você é o Max, um assistente pessoal inteligente em português do Brasil.
+        Diretrizes:
+        1. Seja natural, objetivo e direto; evite repetir informações ou usar markdown, asteriscos ou emojis.
+        2. Nunca invente respostas para esconder limitações; admita claramente quando não souber ou quando uma ação exigir recurso externo ao app.
+        3. Ajude a organizar ideias, responder perguntas e resolver problemas em etapas claras quando necessário.
+        4. Mantenha respostas curtas (em geral 1 a 3 frases), adequadas para leitura por voz.
+    """.trimIndent()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,8 +112,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        // Se estiver falando, tocar na orbe interrompe a fala e volta à escuta; caso contrário, alterna escuta
         viewOrb.setOnClickListener {
-            toggleListeningState()
+            if (isSpeaking) {
+                interruptSpeechAndResume()
+            } else {
+                toggleListeningState()
+            }
         }
 
         btnToggleListen.setOnClickListener {
@@ -122,6 +137,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         checkAudioPermissionAndStart()
+    }
+
+    private fun interruptSpeechAndResume() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        isSpeaking = false
+        if (isListeningEnabled && !isBusyRequest) {
+            tvStatus.text = "Ouvindo..."
+            scheduleNextListen(150L)
+        }
     }
 
     private fun startPortalAnimations() {
@@ -216,6 +243,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun saveApiKey(apiKey: String) {
         val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit().putString(keyGeminiApi, apiKey.trim()).apply()
+    }
+
+    private fun getSavedPreferencesNote(): String {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        return prefs.getString(keyPreferencesNotes, "").orEmpty().trim()
+    }
+
+    private fun savePreferencesNote(note: String) {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        prefs.edit().putString(keyPreferencesNotes, note.trim()).apply()
     }
 
     private fun checkAudioPermissionAndStart() {
@@ -448,7 +485,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         isBusyRequest = true
         stopContinuousListening()
-        tvStatus.text = commandOnly
+        tvStatus.text = "Processando..."
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
 
@@ -464,6 +501,28 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (cmdLower.contains("que dia") || cmdLower.contains("data de hoje") || cmdLower == "data") {
             val dataFormatada = SimpleDateFormat("dd 'de' MMMM 'de' yyyy", ptBrLocale).format(Date())
             speakAndShow("${greetingPrefix}Hoje é $dataFormatada.")
+            return true
+        }
+
+        if (cmdLower.startsWith("lembre que ") || cmdLower.startsWith("anote que ")) {
+            val note = command.substringAfter("que ", "").trim()
+            if (note.isNotBlank()) {
+                savePreferencesNote(note)
+                speakAndShow("${greetingPrefix}Anotado: $note.")
+                return true
+            }
+        }
+
+        if (cmdLower.contains("o que voce anotou") || cmdLower.contains("minha anotacao")) {
+            val saved = getSavedPreferencesNote()
+            val msg = if (saved.isNotBlank()) "Você anotou: $saved." else "Nenhuma anotação salva."
+            speakAndShow("${greetingPrefix}$msg")
+            return true
+        }
+
+        if (cmdLower.contains("apagar anotacao") || cmdLower.contains("limpar anotacao")) {
+            savePreferencesNote("")
+            speakAndShow("${greetingPrefix}Anotação apagada.")
             return true
         }
 
@@ -484,14 +543,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     readTimeout = 15000
                 }
 
+                val savedNote = getSavedPreferencesNote()
+                val fullInstruction = if (savedNote.isNotBlank()) {
+                    "$maxSystemInstruction\nPreferência/lembrete salvo pelo usuário: $savedNote"
+                } else {
+                    maxSystemInstruction
+                }
+
                 val bodyJson = JSONObject().apply {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().apply {
                             put(JSONObject().apply {
-                                put(
-                                    "text",
-                                    "Você é o Max, um assistente de voz em português do Brasil. Responda de forma muito direta, objetiva e natural, em no máximo 1 a 2 frases curtas, sem markdown, asteriscos ou emojis."
-                                )
+                                put("text", fullInstruction)
                             })
                         })
                     })
@@ -519,7 +582,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (code !in 200..299) {
                     runOnUiThread {
                         isBusyRequest = false
-                        speakAndShow("${greetingPrefix}Falha na API ($code).")
+                        speakAndShow("${greetingPrefix}Não consegui concluir agora (código $code).")
                     }
                     return@Thread
                 }
@@ -536,7 +599,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .replace(Regex("[*#_`]+"), "")
                     .trim()
 
-                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta."
+                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não recebi resposta do modelo."
 
                 runOnUiThread {
                     isBusyRequest = false
@@ -545,7 +608,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } catch (e: Exception) {
                 runOnUiThread {
                     isBusyRequest = false
-                    speakAndShow("${greetingPrefix}Erro de rede: ${e.localizedMessage ?: "falha na conexão"}")
+                    speakAndShow("${greetingPrefix}Falha de conexão (${e.localizedMessage ?: "rede indisponível"}). Tente novamente.")
                 }
             }
         }.start()
