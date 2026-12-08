@@ -1,6 +1,8 @@
 package com.max.app
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,8 +14,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -32,10 +37,14 @@ import java.util.Locale
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var tvStatus: TextView
+    private lateinit var viewOrb: View
+    private lateinit var btnSettings: TextView
+    private lateinit var panelSettings: LinearLayout
     private lateinit var btnToggleListen: Button
     private var etApiKey: EditText? = null
     private var btnSaveKey: Button? = null
 
+    private var idleAnimator: ObjectAnimator? = null
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
     private var isSpeaking = false
@@ -58,10 +67,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(R.layout.activity_main)
 
         tvStatus = findViewById(R.id.tvStatus)
+        viewOrb = findViewById(R.id.viewOrb)
+        btnSettings = findViewById(R.id.btnSettings)
+        panelSettings = findViewById(R.id.panelSettings)
         btnToggleListen = findViewById(R.id.btnToggleListen)
         etApiKey = findViewById(R.id.etApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
+        startOrbIdleAnimation()
         tts = TextToSpeech(this, this)
 
         val savedKey = getSavedApiKey()
@@ -69,31 +82,68 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             etApiKey?.setText(savedKey)
         }
 
-        btnSaveKey?.setOnClickListener {
-            val typedKey = etApiKey?.text?.toString()?.trim().orEmpty()
-            saveApiKey(typedKey)
-            if (typedKey.isNotBlank()) {
-                speakAndShow("Chave da API salva com sucesso.")
+        // Abre ou esconde o painel de configurações ao tocar na engrenagem
+        btnSettings.setOnClickListener {
+            panelSettings.visibility = if (panelSettings.visibility == View.VISIBLE) {
+                View.GONE
             } else {
-                speakAndShow("Chave da API removida.")
+                View.VISIBLE
             }
         }
 
+        // Tocar direto na orbe também pausa ou retoma a escuta
+        viewOrb.setOnClickListener {
+            toggleListeningState()
+        }
+
         btnToggleListen.setOnClickListener {
-            if (isListeningEnabled) {
-                isListeningEnabled = false
-                btnToggleListen.text = "Retomar escuta"
-                stopContinuousListening()
-                tvStatus.text = "Escuta pausada. Toque em 'Retomar escuta' para voltar."
+            toggleListeningState()
+        }
+
+        btnSaveKey?.setOnClickListener {
+            val typedKey = etApiKey?.text?.toString()?.trim().orEmpty()
+            saveApiKey(typedKey)
+            panelSettings.visibility = View.GONE
+            if (typedKey.isNotBlank()) {
+                speakAndShow("Chave salva.")
             } else {
-                isListeningEnabled = true
-                btnToggleListen.text = "Pausar escuta"
-                tvStatus.text = "Escuta ativada. Diga 'Bom dia, Max'..."
-                scheduleNextListen(250L)
+                speakAndShow("Chave removida.")
             }
         }
 
         checkAudioPermissionAndStart()
+    }
+
+    private fun startOrbIdleAnimation() {
+        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.94f, 1.06f)
+        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.94f, 1.06f)
+        val alpha = PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 1.0f)
+
+        idleAnimator = ObjectAnimator.ofPropertyValuesHolder(viewOrb, scaleX, scaleY, alpha).apply {
+            duration = 1600
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun toggleListeningState() {
+        if (isListeningEnabled) {
+            isListeningEnabled = false
+            btnToggleListen.text = "Retomar escuta"
+            stopContinuousListening()
+            idleAnimator?.pause()
+            viewOrb.alpha = 0.35f
+            tvStatus.text = "Escuta pausada (toque na esfera para ativar)"
+        } else {
+            isListeningEnabled = true
+            btnToggleListen.text = "Pausar escuta"
+            viewOrb.alpha = 1.0f
+            idleAnimator?.resume()
+            tvStatus.text = "Ouvindo..."
+            scheduleNextListen(250L)
+        }
     }
 
     override fun onInit(status: Int) {
@@ -109,6 +159,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
                     if (isListeningEnabled && !isBusyRequest) {
+                        runOnUiThread { tvStatus.text = "Ouvindo..." }
                         scheduleNextListen(500L)
                     }
                 }
@@ -162,7 +213,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else {
                 isListeningEnabled = false
                 btnToggleListen.text = "Retomar escuta"
-                tvStatus.text = "Permissão de microfone negada. Ative nas configurações para o Max ouvir."
+                tvStatus.text = "Permissão de microfone negada."
             }
         }
     }
@@ -170,7 +221,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun initSpeechRecognizer() {
         if (speechRecognizer != null) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            tvStatus.text = "Reconhecimento de voz indisponível neste aparelho."
+            tvStatus.text = "Reconhecimento de voz indisponível."
             return
         }
 
@@ -182,12 +233,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onBeginningOfSpeech() {}
 
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
+                        val boost = 1.0f + (rmsdB.coerceIn(0f, 10f) * 0.025f)
+                        viewOrb.scaleX = boost
+                        viewOrb.scaleY = boost
+                    }
+                }
 
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
                     isRecognizing = false
+                    viewOrb.scaleX = 1.0f
+                    viewOrb.scaleY = 1.0f
                 }
 
                 override fun onError(error: Int) {
@@ -290,9 +349,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (commandOnly.isBlank()) {
             val reply = if (greetingPrefix.isNotBlank()) {
-                "${greetingPrefix}Como posso ajudar você hoje?"
+                "${greetingPrefix}Como posso ajudar?"
             } else {
-                "Estou ouvindo, pode falar seu comando."
+                "Estou ouvindo."
             }
             speakAndShow(reply)
             return
@@ -304,13 +363,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val apiKey = getSavedApiKey()
         if (apiKey.isBlank()) {
-            speakAndShow("${greetingPrefix}Você disse \"$commandOnly\", mas ainda não salvou a chave da API do Gemini.")
+            speakAndShow("${greetingPrefix}Configure sua chave da API tocando na engrenagem acima.")
             return
         }
 
         isBusyRequest = true
         stopContinuousListening()
-        tvStatus.text = "${greetingPrefix}Consultando o Gemini sobre: \"$commandOnly\"..."
+        tvStatus.text = "Pensando..."
         queryGemini(apiKey, commandOnly, greetingPrefix)
     }
 
@@ -374,7 +433,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (code !in 200..299) {
                     runOnUiThread {
                         isBusyRequest = false
-                        speakAndShow("${greetingPrefix}Não consegui falar com o Gemini agora (código $code).")
+                        speakAndShow("${greetingPrefix}Não consegui falar com o Gemini (código $code).")
                     }
                     return@Thread
                 }
@@ -390,7 +449,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .orEmpty()
                     .trim()
 
-                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Não recebi resposta do modelo."
+                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta do modelo."
 
                 runOnUiThread {
                     isBusyRequest = false
@@ -399,7 +458,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } catch (e: Exception) {
                 runOnUiThread {
                     isBusyRequest = false
-                    speakAndShow("${greetingPrefix}Erro de conexão ao consultar o Gemini: ${e.localizedMessage ?: "falha na rede"}")
+                    speakAndShow("${greetingPrefix}Erro de rede: ${e.localizedMessage ?: "falha na conexão"}")
                 }
             }
         }.start()
@@ -429,6 +488,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        idleAnimator?.cancel()
         stopContinuousListening()
         speechRecognizer?.destroy()
         speechRecognizer = null
