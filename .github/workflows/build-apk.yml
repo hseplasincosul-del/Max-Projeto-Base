@@ -7,6 +7,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Baixar código do repositório
         uses: actions/checkout@v4
@@ -16,11 +20,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
 
       - name: Gerar APK de debug
         run: gradle assembleDebug --no-daemon -x test -x lint
