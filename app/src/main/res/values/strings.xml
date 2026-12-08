@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Max</string>
-    <string name="btn_start_service">Iniciar serviço</string>
-    <string name="btn_accessibility_settings">Abrir Acessibilidade</string>
-    <string name="notification_channel_name">Serviço Max</string>
-    <string name="notification_channel_desc">Mantém o serviço do Max em execução</string>
-    <string name="notification_running_text">Serviço em segundo plano ativo</string>
-    <string name="status_service_started">Serviço iniciado</string>
-    <string name="status_error">Falha: %1$s</string>
-    <string name="status_summary">Serviço: %1$s | Acessibilidade: %2$s</string>
+    <string name="max_panel_title">MAX ASSISTENTE</string>
+    <string name="status_initial">Escuta: Dormindo | Serviço: Parado | Acessibilidade: Inativa</string>
+    <string name="status_detail">Escuta: %1$s | Serviço: %2$s | Acessibilidade: %3$s</string>
+    <string name="last_command_default">Último comando: nenhum</string>
+    <string name="response_default">Diga \"Acorda, Max\" para ativar a escuta ou \"Hora de dormir\" para desligar.</string>
+    <string name="btn_wake_max">Acorda, Max</string>
+    <string name="btn_sleep_max">Hora de dormir</string>
+    <string name="btn_listen_now">Falar comando agora</string>
+    <string name="btn_permissions">Solicitar permissões</string>
+    <string name="btn_accessibility">Acessibilidade</string>
+    <string name="notification_channel_name">Max Assistente</string>
+    <string name="notification_channel_desc">Mantém o Max ativo em primeiro e segundo plano</string>
+    <string name="notification_text">Max em execução (%1$s)</string>
 </resources>
