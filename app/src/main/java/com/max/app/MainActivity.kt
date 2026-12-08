@@ -112,7 +112,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // Se estiver falando, tocar na orbe interrompe a fala e volta à escuta; caso contrário, alterna escuta
         viewOrb.setOnClickListener {
             if (isSpeaking) {
                 interruptSpeechAndResume()
@@ -137,6 +136,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         checkAudioPermissionAndStart()
+        if (isListeningEnabled) {
+            MaxBackgroundService.start(this)
+        }
     }
 
     private fun interruptSpeechAndResume() {
@@ -184,6 +186,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             isListeningEnabled = false
             btnToggleListen.text = "Retomar escuta"
             stopContinuousListening()
+            MaxBackgroundService.stop(this)
             rotateOuterAnimator?.pause()
             rotateInnerAnimator?.pause()
             pulseAnimator?.pause()
@@ -200,6 +203,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             rotateOuterAnimator?.resume()
             rotateInnerAnimator?.resume()
             pulseAnimator?.resume()
+            MaxBackgroundService.start(this)
             tvStatus.text = "Ouvindo..."
             scheduleNextListen(180L)
         }
@@ -283,6 +287,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else {
                 isListeningEnabled = false
                 btnToggleListen.text = "Retomar escuta"
+                MaxBackgroundService.stop(this)
                 tvStatus.text = "Permissão de microfone negada."
             }
         }
@@ -639,6 +644,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             rotateOuterAnimator?.resume()
             rotateInnerAnimator?.resume()
             pulseAnimator?.resume()
+            MaxBackgroundService.start(this)
             if (!isSpeaking && !isBusyRequest) {
                 scheduleNextListen(250L)
             }
@@ -650,6 +656,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         rotateInnerAnimator?.cancel()
         pulseAnimator?.cancel()
         stopContinuousListening()
+        MaxBackgroundService.stop(this)
         speechRecognizer?.destroy()
         speechRecognizer = null
         tts?.stop()
