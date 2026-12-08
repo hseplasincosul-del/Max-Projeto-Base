@@ -2,6 +2,7 @@ package com.max.app
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
@@ -14,25 +15,28 @@ class MaxAccessibilityService : AccessibilityService() {
     private var waAttempts = 0
     private var emailAttempts = 0
     private var spotifyAttempts = 0
+    private var waCallAttempts = 0
+    private var waCallVideoMode = false
 
     private lateinit var waRunnable: Runnable
     private lateinit var emailRunnable: Runnable
     private lateinit var spotifyRunnable: Runnable
+    private lateinit var waCallRunnable: Runnable
 
     override fun onCreate() {
         super.onCreate()
 
         waRunnable = Runnable {
             if (!MainActivity.autoSendWhatsAppPending) return@Runnable
-            val clicked = tryClickSendButton(isEmail = false)
+            val clicked = tryClickWhatsAppSendWhenReady()
             if (clicked) {
                 MainActivity.autoSendWhatsAppPending = false
                 waAttempts = 0
                 return@Runnable
             }
             waAttempts++
-            if (waAttempts <= 18) {
-                handler.postDelayed(waRunnable, 400L)
+            if (waAttempts <= 20) {
+                handler.postDelayed(waRunnable, 450L)
             } else {
                 MainActivity.autoSendWhatsAppPending = false
                 waAttempts = 0
@@ -49,7 +53,7 @@ class MaxAccessibilityService : AccessibilityService() {
             }
             emailAttempts++
             if (emailAttempts <= 15) {
-                handler.postDelayed(emailRunnable, 400L)
+                handler.postDelayed(emailRunnable, 450L)
             } else {
                 MainActivity.autoSendEmailPending = false
                 emailAttempts = 0
@@ -58,18 +62,35 @@ class MaxAccessibilityService : AccessibilityService() {
 
         spotifyRunnable = Runnable {
             if (!MainActivity.autoPlaySpotifyPending) return@Runnable
-            val clicked = tryClickSpotifyPlay()
+            val clicked = tryClickSpotifyPlayOnce()
             if (clicked) {
                 MainActivity.autoPlaySpotifyPending = false
                 spotifyAttempts = 0
                 return@Runnable
             }
             spotifyAttempts++
-            if (spotifyAttempts <= 10) {
-                handler.postDelayed(spotifyRunnable, 500L)
+            if (spotifyAttempts <= 5) {
+                handler.postDelayed(spotifyRunnable, 700L)
             } else {
                 MainActivity.autoPlaySpotifyPending = false
                 spotifyAttempts = 0
+            }
+        }
+
+        waCallRunnable = Runnable {
+            if (!MainActivity.autoWhatsAppCallPending) return@Runnable
+            val clicked = tryClickWhatsAppCallButton(waCallVideoMode)
+            if (clicked) {
+                MainActivity.autoWhatsAppCallPending = false
+                waCallAttempts = 0
+                return@Runnable
+            }
+            waCallAttempts++
+            if (waCallAttempts <= 12) {
+                handler.postDelayed(waCallRunnable, 500L)
+            } else {
+                MainActivity.autoWhatsAppCallPending = false
+                waCallAttempts = 0
             }
         }
     }
@@ -79,30 +100,33 @@ class MaxAccessibilityService : AccessibilityService() {
         isRunning = true
         instance = this
         if (MainActivity.autoSendWhatsAppPending) {
-            scheduleWhatsAppClick(400L)
+            scheduleWhatsAppClick(450L)
         }
         if (MainActivity.autoPlaySpotifyPending) {
-            scheduleSpotifyPlayClick(900L)
+            scheduleSpotifyPlayClick(1200L)
+        }
+        if (MainActivity.autoWhatsAppCallPending) {
+            scheduleWhatsAppCallClick(waCallVideoMode, 700L)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString().orEmpty()
 
-        if (MainActivity.autoSendWhatsAppPending) {
-            if (pkg.isEmpty() || pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
-                scheduleWhatsAppClick(150L)
-            }
+        if (MainActivity.autoSendWhatsAppPending && (pkg.isEmpty() || pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b")) {
+            scheduleWhatsAppClick(200L)
         }
 
-        if (MainActivity.autoSendEmailPending) {
-            scheduleEmailClick(200L)
+        if (MainActivity.autoSendEmailPending && (pkg.isEmpty() || pkg == "com.google.android.gm")) {
+            scheduleEmailClick(250L)
         }
 
-        if (MainActivity.autoPlaySpotifyPending) {
-            if (pkg.isEmpty() || pkg == "com.spotify.music") {
-                scheduleSpotifyPlayClick(400L)
-            }
+        if (MainActivity.autoPlaySpotifyPending && (pkg.isEmpty() || pkg == "com.spotify.music")) {
+            scheduleSpotifyPlayClick(600L)
+        }
+
+        if (MainActivity.autoWhatsAppCallPending && (pkg.isEmpty() || pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b")) {
+            scheduleWhatsAppCallClick(waCallVideoMode, 250L)
         }
     }
 
@@ -113,9 +137,16 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     fun scheduleSpotifyPlayClick(delayMs: Long) {
-        if (!::spotifyRunnable.isInitialized) return
+        if (!::spotifyRunnable.isInitialized || !MainActivity.autoPlaySpotifyPending) return
         handler.removeCallbacks(spotifyRunnable)
         handler.postDelayed(spotifyRunnable, delayMs)
+    }
+
+    fun scheduleWhatsAppCallClick(isVideo: Boolean, delayMs: Long) {
+        if (!::waCallRunnable.isInitialized) return
+        waCallVideoMode = isVideo
+        handler.removeCallbacks(waCallRunnable)
+        handler.postDelayed(waCallRunnable, delayMs)
     }
 
     private fun scheduleEmailClick(delayMs: Long) {
@@ -124,16 +155,54 @@ class MaxAccessibilityService : AccessibilityService() {
         handler.postDelayed(emailRunnable, delayMs)
     }
 
+    private fun tryClickWhatsAppSendWhenReady(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (!hasNonEmptyWhatsAppInput(root)) return false
+        val targetNode = findSendButtonNode(root, isEmail = false) ?: return false
+        return performClickOnNode(targetNode)
+    }
+
+    private fun hasNonEmptyWhatsAppInput(root: AccessibilityNodeInfo): Boolean {
+        val editNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectEditTexts(root, editNodes)
+        for (edit in editNodes) {
+            val txt = edit.text?.toString().orEmpty().trim()
+            val hint = edit.hintText?.toString()?.lowercase(Locale("pt", "BR")).orEmpty()
+            val isMsgField = hint.contains("mensagem") || hint.contains("message") || editNodes.size == 1
+            if (isMsgField && txt.isNotEmpty() && !txt.equals(hint, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun collectEditTexts(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("EditText")) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectEditTexts(child, out)
+        }
+    }
+
     private fun tryClickSendButton(isEmail: Boolean): Boolean {
         val root = rootInActiveWindow ?: return false
         val targetNode = findSendButtonNode(root, isEmail) ?: return false
         return performClickOnNode(targetNode)
     }
 
-    private fun tryClickSpotifyPlay(): Boolean {
+    private fun tryClickSpotifyPlayOnce(): Boolean {
         val root = rootInActiveWindow ?: return false
         val playNode = traverseForPlayNode(root) ?: return false
         return performClickOnNode(playNode)
+    }
+
+    private fun tryClickWhatsAppCallButton(isVideo: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val callNode = traverseForWhatsAppCallNode(root, isVideo) ?: return false
+        return performClickOnNode(callNode)
     }
 
     private fun findSendButtonNode(root: AccessibilityNodeInfo, isEmail: Boolean): AccessibilityNodeInfo? {
@@ -214,6 +283,32 @@ class MaxAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun traverseForWhatsAppCallNode(node: AccessibilityNodeInfo, isVideo: Boolean): AccessibilityNodeInfo? {
+        val desc = node.contentDescription?.toString()?.lowercase(Locale("pt", "BR")).orEmpty()
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val inTopBar = rect.top in 0..320
+
+        val matchesType = if (isVideo) {
+            desc.contains("vídeo") || desc.contains("video")
+        } else {
+            (desc.contains("ligação") || desc.contains("ligacao") || desc.contains("chamada") || desc.contains("voz") || desc.contains("call")) &&
+                !desc.contains("vídeo") && !desc.contains("video")
+        }
+
+        if (inTopBar && matchesType && node.isEnabled) {
+            val target = findClickableTarget(node)
+            if (target != null) return target
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val match = traverseForWhatsAppCallNode(child, isVideo)
+            if (match != null) return match
+        }
+        return null
+    }
+
     private fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isClickable && node.isEnabled) return node
         var parent = node.parent
@@ -235,6 +330,7 @@ class MaxAccessibilityService : AccessibilityService() {
         waAttempts = 0
         emailAttempts = 0
         spotifyAttempts = 0
+        waCallAttempts = 0
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -243,9 +339,11 @@ class MaxAccessibilityService : AccessibilityService() {
         MainActivity.autoSendWhatsAppPending = false
         MainActivity.autoSendEmailPending = false
         MainActivity.autoPlaySpotifyPending = false
+        MainActivity.autoWhatsAppCallPending = false
         waAttempts = 0
         emailAttempts = 0
         spotifyAttempts = 0
+        waCallAttempts = 0
         return super.onUnbind(intent)
     }
 
@@ -255,6 +353,7 @@ class MaxAccessibilityService : AccessibilityService() {
         MainActivity.autoSendWhatsAppPending = false
         MainActivity.autoSendEmailPending = false
         MainActivity.autoPlaySpotifyPending = false
+        MainActivity.autoWhatsAppCallPending = false
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
