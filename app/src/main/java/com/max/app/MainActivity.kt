@@ -3,18 +3,27 @@ package com.max.app
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
-import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.media.ImageReader
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -32,7 +41,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -46,6 +54,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.text.Normalizer
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -82,15 +91,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var busySinceMs = 0L
     private var pendingAfterPermissionsAction: (() -> Unit)? = null
 
-    // Estado para composição guiada por voz de e-mail e WhatsApp
+    // Estados de fluxo conversacional para ações
+    private var awaitingAlarmTime: Boolean = false
+    private var pendingAlarmLabel: String = "Max"
+
+    private var awaitingEmailField: String? = null // "subject" | "body"
     private var draftEmailTo: String = ""
     private var draftEmailSubject: String = ""
     private var draftEmailBody: String = ""
-    private var awaitingEmailField: String? = null // "subject" ou "body"
 
+    private var awaitingWhatsAppMessage: Boolean = false
     private var draftWhatsAppTarget: String = ""
     private var draftWhatsAppPhone: String = ""
-    private var awaitingWhatsAppMessage: Boolean = false
+    private var draftWhatsAppMessage: String = ""
+
+    private var pendingActionType: String? = null // "whatsapp_msg" | "whatsapp_call" | "email"
+    private var pendingCallName: String = ""
+    private var pendingCallPhone: String = ""
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val requestPermissionsCode = 101
@@ -109,22 +126,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         2. Seja objetivo e natural em 1 a 2 frases curtas, ideais para leitura em voz alta.
         3. Nunca diga que não pode abrir comandos básicos de câmera, WhatsApp, e-mail, calculadora, despertador ou pesquisa na web quando houver ação disponível; seja direto e prestativo.
     """.trimIndent()
-
-    private val cameraCaptureLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        releaseBusyState()
-        if (result.resultCode == Activity.RESULT_OK) {
-            val photoBitmap = result.data?.extras?.get("data") as? Bitmap
-            if (photoBitmap != null) {
-                speakAndShow("Foto tirada.")
-            } else {
-                speakAndShow("Foto capturada.")
-            }
-        } else {
-            speakAndShow("Captura cancelada.")
-        }
-    }
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -221,6 +222,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun releaseBusyState() {
         isBusyRequest = false
         busySinceMs = 0L
+    }
+
+    private fun clearPendingFlows() {
+        awaitingAlarmTime = false
+        awaitingEmailField = null
+        awaitingWhatsAppMessage = false
+        pendingActionType = null
     }
 
     private fun requiredCorePermissions(): Array<String> {
@@ -356,23 +364,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun currentGreetingWord(): String {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return when {
+            hour < 12 -> "Bom dia"
+            hour < 18 -> "Boa tarde"
+            else -> "Boa noite"
+        }
+    }
+
     private fun putMaxToSleep(speakConfirmation: Boolean = true) {
         isAwakeSession = false
         isListeningEnabled = false
-        awaitingEmailField = null
-        awaitingWhatsAppMessage = false
+        clearPendingFlows()
         releaseBusyState()
         stopListeningOnly()
         MaxBackgroundService.stop(this)
         setSleepModeVisual(true)
         if (speakConfirmation) {
-            speakAndShow("Certo, vou dormir. Quando quiser, diga Acorda, Max.")
+            speakAndShow("Tudo bem, Sr. Macsuell. Até amanhã. Precisando, só chamar.")
         } else {
             tvStatus.text = "Dormindo. Diga \"Acorda, Max\" ou toque no portal."
         }
     }
 
-    private fun wakeMaxUp(speakConfirmation: Boolean = true, initialGreeting: String = "") {
+    private fun wakeMaxUp(speakConfirmation: Boolean = true, explicitGreeting: String = "") {
         isListeningEnabled = true
         isAwakeSession = true
         releaseBusyState()
@@ -381,12 +397,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setSleepModeVisual(false)
         recreateSpeechRecognizer()
         if (speakConfirmation) {
-            val msg = if (initialGreeting.isNotBlank()) {
-                "${initialGreeting}Estou acordado, pode falar."
-            } else {
-                "Estou acordado, pode falar."
-            }
-            speakAndShow(msg)
+            val greeting = if (explicitGreeting.isNotBlank()) explicitGreeting else currentGreetingWord()
+            speakAndShow("$greeting, Sr. Macsuell. Tudo bem? No que eu posso te ajudar?")
         } else {
             tvStatus.text = "Ouvindo..."
             scheduleNextListen(180L)
@@ -405,7 +417,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(ptBrLocale)
             selectBrazilianFemaleVoice()
-            // Voz feminina brasileira suave, natural e profissional
             tts?.setSpeechRate(1.01f)
             tts?.setPitch(1.04f)
             isTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
@@ -689,10 +700,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         if (isWakeTrigger(normalized)) {
-            val greetingPrefix = when {
-                normalized.contains("bom dia") -> "Bom dia. "
-                normalized.contains("boa tarde") -> "Boa tarde. "
-                normalized.contains("boa noite") -> "Boa noite. "
+            val explicitGreeting = when {
+                normalized.contains("bom dia") -> "Bom dia"
+                normalized.contains("boa tarde") -> "Boa tarde"
+                normalized.contains("boa noite") -> "Boa noite"
                 else -> ""
             }
             val afterWake = spokenText
@@ -700,12 +711,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .trim(',', ' ', '.', '?', '!')
 
             if (afterWake.isBlank()) {
-                wakeMaxUp(speakConfirmation = true, initialGreeting = greetingPrefix)
+                wakeMaxUp(speakConfirmation = true, explicitGreeting = explicitGreeting)
                 return
             }
 
             wakeMaxUp(speakConfirmation = false)
-            processActiveCommand(afterWake, greetingPrefix)
+            processActiveCommand(afterWake, "")
             return
         }
 
@@ -738,17 +749,80 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         processActiveCommand(cleanedCommand, greetingPrefix)
     }
 
+    private fun isAffirmative(norm: String): Boolean {
+        return norm == "sim" || norm.startsWith("sim ") || norm.contains("pode enviar") ||
+            norm.contains("pode mandar") || norm.contains("pode ligar") || norm.contains("confirmo") ||
+            norm.contains("manda ver") || norm.contains("isso")
+    }
+
+    private fun isNegative(norm: String): Boolean {
+        return norm == "nao" || norm.startsWith("nao ") || norm.contains("cancelar") ||
+            norm.contains("cancela") || norm.contains("nao envia") || norm.contains("nao liga")
+    }
+
     private fun processActiveCommand(commandOnly: String, greetingPrefix: String) {
         val norm = normalizeText(commandOnly)
 
-        // Se estivermos aguardando o texto da mensagem do WhatsApp
-        if (awaitingWhatsAppMessage) {
-            awaitingWhatsAppMessage = false
-            launchWhatsAppMessage(draftWhatsAppTarget, draftWhatsAppPhone, commandOnly, greetingPrefix)
+        // Confirmação pendente para enviar WhatsApp, ligar ou e-mail
+        if (pendingActionType != null) {
+            if (isNegative(norm)) {
+                val actionLabel = when (pendingActionType) {
+                    "whatsapp_msg" -> "envio da mensagem"
+                    "whatsapp_call" -> "ligação"
+                    "email" -> "envio do e-mail"
+                    else -> "ação"
+                }
+                pendingActionType = null
+                speakAndShow("${greetingPrefix}Ok, cancelei o $actionLabel.")
+                return
+            }
+
+            if (isAffirmative(norm)) {
+                val action = pendingActionType
+                pendingActionType = null
+                when (action) {
+                    "whatsapp_msg" -> {
+                        executeWhatsAppMessage(draftWhatsAppTarget, draftWhatsAppPhone, draftWhatsAppMessage, greetingPrefix)
+                    }
+                    "whatsapp_call" -> {
+                        executeWhatsAppCall(pendingCallName, pendingCallPhone, greetingPrefix)
+                    }
+                    "email" -> {
+                        executeEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                    }
+                }
+                return
+            }
+        }
+
+        // Aguardando horário para colocar o alarme
+        if (awaitingAlarmTime) {
+            if (isNegative(norm)) {
+                awaitingAlarmTime = false
+                speakAndShow("${greetingPrefix}Ok, alarme cancelado.")
+                return
+            }
+            val parsedTime = extractTimeFromText(norm)
+            if (parsedTime != null) {
+                awaitingAlarmTime = false
+                setAlarmIntent(parsedTime.first, parsedTime.second, pendingAlarmLabel, greetingPrefix)
+            } else {
+                speakAndShow("${greetingPrefix}Não entendi o horário. Diga, por exemplo, sete horas ou sete e trinta.")
+            }
             return
         }
 
-        // Se estivermos aguardando assunto ou corpo do e-mail
+        // Aguardando texto da mensagem do WhatsApp
+        if (awaitingWhatsAppMessage) {
+            awaitingWhatsAppMessage = false
+            draftWhatsAppMessage = commandOnly
+            pendingActionType = "whatsapp_msg"
+            val dest = if (draftWhatsAppTarget.isNotBlank()) " para $draftWhatsAppTarget" else ""
+            speakAndShow("${greetingPrefix}A mensagem$dest ficou: \"$commandOnly\". Quer que eu envie?")
+            return
+        }
+
+        // Aguardando assunto ou corpo do e-mail
         if (awaitingEmailField == "subject") {
             draftEmailSubject = commandOnly
             awaitingEmailField = "body"
@@ -759,14 +833,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (awaitingEmailField == "body") {
             draftEmailBody = commandOnly
             awaitingEmailField = null
-            launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
-            return
-        }
-
-        if (norm.contains("cancelar") && (norm.contains("whatsapp") || norm.contains("email") || norm.contains("e-mail"))) {
-            awaitingEmailField = null
-            awaitingWhatsAppMessage = false
-            speakAndShow("${greetingPrefix}Envio cancelado.")
+            pendingActionType = "email"
+            val subjInfo = if (draftEmailSubject.isNotBlank()) " com assunto \"$draftEmailSubject\"" else ""
+            speakAndShow("${greetingPrefix}E-mail preparado$subjInfo. Quer que eu abra para você enviar?")
             return
         }
 
@@ -813,7 +882,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Câmera / foto
+        // Tirar foto automaticamente sem depender de tocar no botão da câmera
         val wantsFrontCamera = cmdLower.contains("frontal") ||
             cmdLower.contains("selfie") ||
             cmdLower.contains("minha cara") ||
@@ -824,7 +893,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             cmdLower.contains("fotografa") ||
             cmdLower.contains("fotografar")
         if (wantsCamera) {
-            openCameraWithFacing(useFront = wantsFrontCamera, greetingPrefix = greetingPrefix)
+            capturePhotoAutomatically(useFront = wantsFrontCamera, greetingPrefix = greetingPrefix)
             return true
         }
 
@@ -840,7 +909,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Despertador (colocar hora / cancelar / abrir)
+        // Despertador (pergunta a hora se não vier na frase, coloca hora ou cancela)
         if (cmdLower.contains("despertador") || cmdLower.contains("alarme")) {
             if (cmdLower.contains("cancelar") || cmdLower.contains("desativar") || cmdLower.contains("apagar")) {
                 dismissAlarmIntent(greetingPrefix)
@@ -852,11 +921,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 setAlarmIntent(parsedTime.first, parsedTime.second, label, greetingPrefix)
                 return true
             }
-            openAlarmsApp(greetingPrefix)
+            pendingAlarmLabel = extractAlarmLabel(cmdLower)
+            awaitingAlarmTime = true
+            speakAndShow("${greetingPrefix}Para que horas você quer colocar o alarme?")
             return true
         }
 
-        // Ligar no WhatsApp por contato (com diferenciação de variações como mamãe / mãe / mamai)
+        // Ligar no WhatsApp por contato (com confirmação antes de iniciar)
         if (cmdLower.contains("ligar") && cmdLower.contains("whatsapp")) {
             val rawTarget = extractCallTargetName(command)
             if (rawTarget.isBlank()) {
@@ -868,7 +939,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 onGranted = {
                     val match = findContactByNameOrAlias(rawTarget)
                     if (match != null) {
-                        startWhatsAppCall(match.displayName, match.phoneDigits, greetingPrefix)
+                        pendingCallName = match.displayName
+                        pendingCallPhone = match.phoneDigits
+                        pendingActionType = "whatsapp_call"
+                        speakAndShow("${greetingPrefix}Quer que eu inicie a ligação no WhatsApp para ${match.displayName}?")
                     } else {
                         speakAndShow("${greetingPrefix}Não encontrei $rawTarget nos seus contatos.")
                     }
@@ -878,7 +952,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // Mensagem no WhatsApp ou abrir WhatsApp
+        // Mensagem no WhatsApp (com confirmação antes de enviar)
         if (cmdLower.contains("whatsapp") || cmdLower.contains("zap")) {
             val parsedMsg = extractWhatsAppTargetAndMessage(command)
             if (parsedMsg != null) {
@@ -887,13 +961,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     Manifest.permission.READ_CONTACTS,
                     onGranted = {
                         val match = findContactByNameOrAlias(targetName)
+                        draftWhatsAppTarget = match?.displayName ?: targetName
+                        draftWhatsAppPhone = match?.phoneDigits.orEmpty()
                         if (msgText.isNotBlank()) {
-                            launchWhatsAppMessage(match?.displayName ?: targetName, match?.phoneDigits.orEmpty(), msgText, greetingPrefix)
+                            draftWhatsAppMessage = msgText
+                            pendingActionType = "whatsapp_msg"
+                            val dest = if (draftWhatsAppTarget.isNotBlank()) " para ${draftWhatsAppTarget}" else ""
+                            speakAndShow("${greetingPrefix}Mensagem$dest: \"$msgText\". Quer que eu envie?")
                         } else {
-                            draftWhatsAppTarget = match?.displayName ?: targetName
-                            draftWhatsAppPhone = match?.phoneDigits.orEmpty()
                             awaitingWhatsAppMessage = true
-                            speakAndShow("${greetingPrefix}O que você quer mandar para ${draftWhatsAppTarget} no WhatsApp?")
+                            val dest = if (draftWhatsAppTarget.isNotBlank()) " para ${draftWhatsAppTarget}" else ""
+                            speakAndShow("${greetingPrefix}Qual mensagem você quer enviar$dest no WhatsApp?")
                         }
                     },
                     onDeniedMessage = "${greetingPrefix}Preciso da permissão de contatos para localizar o contato no WhatsApp."
@@ -913,15 +991,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return true
         }
 
-        // E-mail (abrir, assunto, corpo, enviar)
+        // E-mail (com confirmação antes de abrir para envio)
         if (cmdLower.contains("email") || cmdLower.contains("e-mail") || cmdLower.contains("correio")) {
             if (cmdLower.contains("assunto")) {
                 val subj = command.substringAfter("assunto", "").replace(Regex("(?iu)^\\s*(de|sobre|e|:|-)+\\s*"), "").trim()
                 if (subj.isNotBlank()) {
                     draftEmailSubject = subj
-                    speakAndShow("${greetingPrefix}Assunto definido como $subj.")
-                    if (draftEmailTo.isNotBlank() || draftEmailBody.isNotBlank()) {
-                        launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                    if (draftEmailBody.isNotBlank()) {
+                        pendingActionType = "email"
+                        speakAndShow("${greetingPrefix}Assunto \"$subj\" definido. Quer que eu abra o e-mail para enviar?")
+                    } else {
+                        awaitingEmailField = "body"
+                        speakAndShow("${greetingPrefix}Assunto definido como $subj. Agora diga o texto do e-mail.")
                     }
                 } else {
                     awaitingEmailField = "subject"
@@ -938,10 +1019,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .trim()
                 if (body.isNotBlank()) {
                     draftEmailBody = body
-                    speakAndShow("${greetingPrefix}Texto do e-mail anotado.")
-                    if (draftEmailTo.isNotBlank() || draftEmailSubject.isNotBlank()) {
-                        launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
-                    }
+                    pendingActionType = "email"
+                    speakAndShow("${greetingPrefix}Texto anotado. Quer que eu abra o e-mail para enviar?")
                 } else {
                     awaitingEmailField = "body"
                     speakAndShow("${greetingPrefix}O que você quer escrever no corpo do e-mail?")
@@ -961,7 +1040,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     awaitingEmailField = "body"
                     speakAndShow("${greetingPrefix}Qual é o texto do e-mail?")
                 } else {
-                    launchEmailIntent(draftEmailTo, draftEmailSubject, draftEmailBody, greetingPrefix)
+                    pendingActionType = "email"
+                    speakAndShow("${greetingPrefix}Tudo pronto no rascunho. Quer que eu abra o e-mail para enviar?")
                 }
                 return true
             }
@@ -1014,6 +1094,186 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         return false
+    }
+
+    // --- Captura automática de foto via Camera2 ---
+
+    private fun capturePhotoAutomatically(useFront: Boolean, greetingPrefix: String) {
+        ensurePermission(
+            Manifest.permission.CAMERA,
+            onGranted = {
+                markBusy()
+                stopListeningOnly()
+                tvStatus.text = "Tirando foto..."
+                speakAndShow("${greetingPrefix}Tirando a foto.")
+
+                mainHandler.postDelayed({
+                    val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                    if (cameraManager == null) {
+                        releaseBusyState()
+                        speakAndShow("Não consegui acessar a câmera.")
+                        return@postDelayed
+                    }
+
+                    val desiredFacing = if (useFront) {
+                        CameraCharacteristics.LENS_FACING_FRONT
+                    } else {
+                        CameraCharacteristics.LENS_FACING_BACK
+                    }
+
+                    var selectedCameraId: String? = null
+                    try {
+                        for (id in cameraManager.cameraIdList) {
+                            val chars = cameraManager.getCameraCharacteristics(id)
+                            val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                            if (facing == desiredFacing) {
+                                selectedCameraId = id
+                                break
+                            }
+                        }
+                        if (selectedCameraId == null && cameraManager.cameraIdList.isNotEmpty()) {
+                            selectedCameraId = cameraManager.cameraIdList.first()
+                        }
+                    } catch (_: Exception) {
+                    }
+
+                    val camId = selectedCameraId
+                    if (camId == null) {
+                        releaseBusyState()
+                        speakAndShow("Nenhuma câmera disponível no aparelho.")
+                        return@postDelayed
+                    }
+
+                    val bgThread = HandlerThread("MaxCameraThread").apply { start() }
+                    val bgHandler = Handler(bgThread.looper)
+                    val imageReader = ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2)
+
+                    var finished = false
+                    fun finishCamera(message: String, cameraDevice: CameraDevice?) {
+                        if (finished) return
+                        finished = true
+                        try {
+                            cameraDevice?.close()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            imageReader.close()
+                        } catch (_: Exception) {
+                        }
+                        bgThread.quitSafely()
+                        runOnUiThread {
+                            releaseBusyState()
+                            speakAndShow(message)
+                        }
+                    }
+
+                    imageReader.setOnImageAvailableListener({ reader ->
+                        val image = reader.acquireLatestImage()
+                        if (image != null) {
+                            try {
+                                val buffer = image.planes[0].buffer
+                                val bytes = ByteArray(buffer.remaining())
+                                buffer.get(bytes)
+                                val savedUri = saveJpegBytesToGallery(bytes)
+                                image.close()
+                                val msg = if (savedUri != null) {
+                                    "Pronto, foto tirada e salva."
+                                } else {
+                                    "Foto tirada."
+                                }
+                                finishCamera(msg, null)
+                            } catch (_: Exception) {
+                                image.close()
+                                finishCamera("Não consegui salvar a foto.", null)
+                            }
+                        }
+                    }, bgHandler)
+
+                    try {
+                        if (!hasPermission(Manifest.permission.CAMERA)) {
+                            finishCamera("Sem permissão da câmera.", null)
+                            return@postDelayed
+                        }
+                        cameraManager.openCamera(camId, object : CameraDevice.StateCallback() {
+                            override fun onOpened(device: CameraDevice) {
+                                try {
+                                    val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                        addTarget(imageReader.surface)
+                                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                                    }
+                                    device.createCaptureSession(
+                                        listOf(imageReader.surface),
+                                        object : CameraCaptureSession.StateCallback() {
+                                            override fun onConfigured(session: CameraCaptureSession) {
+                                                try {
+                                                    session.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                                                        override fun onCaptureCompleted(
+                                                            session: CameraCaptureSession,
+                                                            request: CaptureRequest,
+                                                            result: android.hardware.camera2.TotalCaptureResult
+                                                        ) {
+                                                            bgHandler.postDelayed({
+                                                                finishCamera("Foto tirada.", device)
+                                                            }, 1200L)
+                                                        }
+                                                    }, bgHandler)
+                                                } catch (_: Exception) {
+                                                    finishCamera("Não consegui capturar a foto.", device)
+                                                }
+                                            }
+
+                                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                                finishCamera("Falha ao configurar a câmera.", device)
+                                            }
+                                        },
+                                        bgHandler
+                                    )
+                                } catch (_: Exception) {
+                                    finishCamera("Erro ao iniciar captura da foto.", device)
+                                }
+                            }
+
+                            override fun onDisconnected(device: CameraDevice) {
+                                finishCamera("Câmera desconectada.", device)
+                            }
+
+                            override fun onError(device: CameraDevice, error: Int) {
+                                finishCamera("Erro ao abrir a câmera.", device)
+                            }
+                        }, bgHandler)
+                    } catch (_: Exception) {
+                        finishCamera("Não consegui tirar a foto agora.", null)
+                    }
+                }, 300L)
+            },
+            onDeniedMessage = "${greetingPrefix}Preciso da permissão da câmera para tirar foto."
+        )
+    }
+
+    private fun saveJpegBytesToGallery(bytes: ByteArray): Uri? {
+        return try {
+            val bitmap: Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val filename = "Max_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Max")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            contentResolver.openOutputStream(uri)?.use { out ->
+                if (bitmap != null) {
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                } else {
+                    out.write(bytes)
+                }
+            }
+            bitmap?.recycle()
+            uri
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // --- Contatos & Diferenciação de variações (mamãe / mãe / mamai etc.) ---
@@ -1142,7 +1402,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return if (bestScore > 0) bestMatch else null
     }
 
-    private fun startWhatsAppCall(displayName: String, phoneDigits: String, greetingPrefix: String) {
+    private fun executeWhatsAppCall(displayName: String, phoneDigits: String, greetingPrefix: String) {
         val cleanPhone = phoneDigits.replace(Regex("[^0-9]"), "")
         if (cleanPhone.isBlank()) {
             speakAndShow("${greetingPrefix}O contato $displayName não possui telefone válido.")
@@ -1167,7 +1427,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun launchWhatsAppMessage(targetName: String, phoneDigits: String, message: String, greetingPrefix: String) {
+    private fun executeWhatsAppMessage(targetName: String, phoneDigits: String, message: String, greetingPrefix: String) {
         val cleanPhone = phoneDigits.replace(Regex("[^0-9]"), "")
         val encodedMsg = URLEncoder.encode(message, "UTF-8")
         try {
@@ -1181,7 +1441,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 setPackage("com.whatsapp")
             }
             if (intent.resolveActivity(packageManager) != null) {
-                speakAndShow("${greetingPrefix}Preparando mensagem no WhatsApp${if (targetName.isNotBlank()) " para $targetName" else ""}.")
+                speakAndShow("${greetingPrefix}Abrindo o WhatsApp${if (targetName.isNotBlank()) " para $targetName" else ""} com a mensagem pronta.")
                 startActivity(intent)
             } else {
                 val fallback = Intent(Intent.ACTION_SEND).apply {
@@ -1221,7 +1481,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun launchEmailIntent(to: String, subject: String, body: String, greetingPrefix: String) {
+    private fun executeEmailIntent(to: String, subject: String, body: String, greetingPrefix: String) {
         val uriString = if (to.contains("@")) "mailto:${Uri.encode(to)}" else "mailto:"
         val intent = Intent(Intent.ACTION_SENDTO).apply {
             data = Uri.parse(uriString)
@@ -1230,7 +1490,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
         }
         if (intent.resolveActivity(packageManager) != null) {
-            speakAndShow("${greetingPrefix}E-mail preparado. Confira e toque em enviar.")
+            speakAndShow("${greetingPrefix}Abrindo o aplicativo de e-mail com o rascunho pronto.")
             startActivity(intent)
         } else {
             val fallback = Intent(Intent.ACTION_SEND).apply {
@@ -1313,7 +1573,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     // --- Despertador ---
 
     private fun extractTimeFromText(normText: String): Pair<Int, Int>? {
-        val hmMatch = Regex("\\b([01]?\\d|2[0-3])\\s*(?:h|horas|hora|:)\\s*([0-5]?\\d)?\\b").find(normText)
+        val hmMatch = Regex("\\b([01]?\\d|2[0-3])\\s*(?:h|horas|hora|:|e)\\s*([0-5]?\\d)?\\b").find(normText)
         if (hmMatch != null) {
             val hour = hmMatch.groupValues[1].toIntOrNull() ?: return null
             val minute = hmMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
@@ -1342,7 +1602,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             if (intent.resolveActivity(packageManager) != null) {
                 val horaStr = String.format(ptBrLocale, "%02d:%02d", hour, minute)
-                speakAndShow("${greetingPrefix}Configurando o despertador para $horaStr.")
+                speakAndShow("${greetingPrefix}Colocando o despertador para $horaStr.")
                 startActivity(intent)
             } else {
                 speakAndShow("${greetingPrefix}Não encontrei o aplicativo de despertador.")
@@ -1401,48 +1661,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
             speakAndShow("${greetingPrefix}Erro ao iniciar a pesquisa.")
         }
-    }
-
-    // --- Câmera ---
-
-    private fun openCameraWithFacing(useFront: Boolean, greetingPrefix: String) {
-        ensurePermission(
-            Manifest.permission.CAMERA,
-            onGranted = {
-                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                    if (useFront) {
-                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
-                        putExtra("android.service.quicksettings.extra.QS_TILE_CAMERA_LENS", "front")
-                    } else {
-                        putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
-                        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
-                    }
-                }
-
-                if (intent.resolveActivity(packageManager) != null) {
-                    markBusy()
-                    stopListeningOnly()
-                    val statusMsg = if (useFront) {
-                        "${greetingPrefix}Abrindo a câmera frontal."
-                    } else {
-                        "${greetingPrefix}Abrindo a câmera."
-                    }
-                    speakAndShow(statusMsg)
-                    mainHandler.postDelayed({
-                        try {
-                            cameraCaptureLauncher.launch(intent)
-                        } catch (_: Exception) {
-                            releaseBusyState()
-                            speakAndShow("Não foi possível abrir a câmera agora.")
-                        }
-                    }, 350L)
-                } else {
-                    speakAndShow("${greetingPrefix}Não encontrei um aplicativo de câmera disponível.")
-                }
-            },
-            onDeniedMessage = "${greetingPrefix}Preciso da permissão da câmera para tirar foto."
-        )
     }
 
     // --- Localização & Clima ---
@@ -1624,10 +1842,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         })
                     })
                     put("contents", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().apply {
-                                    put("text", prompt)
+                        put(JSONArray().let { arr ->
+                            arr.put(JSONObject().apply {
+                                put("parts", JSONArray().apply {
+                                    put(JSONObject().apply {
+                                        put("text", prompt)
+                                    })
                                 })
                             })
                         })
