@@ -15,53 +15,6 @@ class MaxAccessibilityService : AccessibilityService() {
     private var emailAttempts = 0
     private var spotifyAttempts = 0
 
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        isRunning = true
-        instance = this
-        if (MainActivity.autoSendWhatsAppPending) {
-            scheduleWhatsAppClick(400L)
-        }
-        if (MainActivity.autoPlaySpotifyPending) {
-            scheduleSpotifyPlayClick(900L)
-        }
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString().orEmpty()
-
-        if (MainActivity.autoSendWhatsAppPending) {
-            if (pkg.isEmpty() || pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
-                scheduleWhatsAppClick(150L)
-            }
-        }
-
-        if (MainActivity.autoSendEmailPending) {
-            scheduleEmailClick(200L)
-        }
-
-        if (MainActivity.autoPlaySpotifyPending) {
-            if (pkg.isEmpty() || pkg == "com.spotify.music") {
-                scheduleSpotifyPlayClick(400L)
-            }
-        }
-    }
-
-    fun scheduleWhatsAppClick(delayMs: Long) {
-        handler.removeCallbacks(waRunnable)
-        handler.postDelayed(waRunnable, delayMs)
-    }
-
-    fun scheduleSpotifyPlayClick(delayMs: Long) {
-        handler.removeCallbacks(spotifyRunnable)
-        handler.postDelayed(spotifyRunnable, delayMs)
-    }
-
-    private fun scheduleEmailClick(delayMs: Long) {
-        handler.removeCallbacks(emailRunnable)
-        handler.postDelayed(emailRunnable, delayMs)
-    }
-
     private val waRunnable = Runnable {
         if (!MainActivity.autoSendWhatsAppPending) return@Runnable
         val clicked = tryClickSendButton(isEmail = false)
@@ -111,6 +64,53 @@ class MaxAccessibilityService : AccessibilityService() {
             MainActivity.autoPlaySpotifyPending = false
             spotifyAttempts = 0
         }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        isRunning = true
+        instance = this
+        if (MainActivity.autoSendWhatsAppPending) {
+            scheduleWhatsAppClick(400L)
+        }
+        if (MainActivity.autoPlaySpotifyPending) {
+            scheduleSpotifyPlayClick(900L)
+        }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString().orEmpty()
+
+        if (MainActivity.autoSendWhatsAppPending) {
+            if (pkg.isEmpty() || pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
+                scheduleWhatsAppClick(150L)
+            }
+        }
+
+        if (MainActivity.autoSendEmailPending) {
+            scheduleEmailClick(200L)
+        }
+
+        if (MainActivity.autoPlaySpotifyPending) {
+            if (pkg.isEmpty() || pkg == "com.spotify.music") {
+                scheduleSpotifyPlayClick(400L)
+            }
+        }
+    }
+
+    fun scheduleWhatsAppClick(delayMs: Long) {
+        handler.removeCallbacks(waRunnable)
+        handler.postDelayed(waRunnable, delayMs)
+    }
+
+    fun scheduleSpotifyPlayClick(delayMs: Long) {
+        handler.removeCallbacks(spotifyRunnable)
+        handler.postDelayed(spotifyRunnable, delayMs)
+    }
+
+    private fun scheduleEmailClick(delayMs: Long) {
+        handler.removeCallbacks(emailRunnable)
+        handler.postDelayed(emailRunnable, delayMs)
     }
 
     private fun tryClickSendButton(isEmail: Boolean): Boolean {
