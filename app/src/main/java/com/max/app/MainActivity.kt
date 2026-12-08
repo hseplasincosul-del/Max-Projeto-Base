@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var isSpeakingTts: Boolean = false
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningNow: Boolean = false
+    private var shouldKeepListening: Boolean = true
 
     private var pendingFlow: PendingFlow = PendingFlow.NONE
     private var draftMsgType: String = "whatsapp"
@@ -92,6 +93,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         updateUiMode()
+        if (micGranted && shouldKeepListening) {
+            scheduleContinuousListen(250L)
+        }
     }
 
     private val backgroundLocationLauncher = registerForActivityResult(
@@ -119,12 +123,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tvModeLabel = findViewById(R.id.tvModeLabel)
         tvSpokenSubtitle = findViewById(R.id.tvSpokenSubtitle)
 
+        shouldKeepListening = true
         tts = TextToSpeech(this, this)
         ensureBackgroundServiceStarted()
         requestAllPermissions()
 
         btnApiKey.setOnClickListener { showApiKeyDialog() }
         voiceStage.setOnClickListener {
+            shouldKeepListening = true
             if (!isAwake) {
                 wakeUpMax()
             } else {
@@ -133,6 +139,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         updateUiMode()
+        if (hasAudioPermission()) {
+            scheduleContinuousListen(400L)
+        }
     }
 
     override fun onInit(status: Int) {
@@ -145,7 +154,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onDone(utteranceId: String?) {
                     isSpeakingTts = false
-                    if (isAwake) {
+                    if (shouldKeepListening) {
                         scheduleContinuousListen(250L)
                     }
                 }
@@ -153,7 +162,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     isSpeakingTts = false
-                    if (isAwake) {
+                    if (shouldKeepListening) {
                         scheduleContinuousListen(500L)
                     }
                 }
@@ -165,7 +174,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         updateUiMode()
-        if (isAwake && hasAudioPermission()) {
+        if (shouldKeepListening && hasAudioPermission()) {
             scheduleContinuousListen(250L)
         }
     }
@@ -180,6 +189,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         mainHandler.removeCallbacksAndMessages(null)
         stopListening()
         speechRecognizer?.destroy()
+        speechRecognizer = null
         tts?.stop()
         tts?.shutdown()
         ioExecutor.shutdown()
@@ -201,10 +211,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun showApiKeyDialog() {
-        val wasAwake = isAwake
-        if (wasAwake) {
-            stopListening()
-        }
+        val prevKeepListening = shouldKeepListening
+        stopListening()
 
         val input = EditText(this).apply {
             setText(getSavedApiKey())
@@ -219,12 +227,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .setPositiveButton("Salvar") { _, _ ->
                 saveApiKey(input.text.toString())
                 tvSpokenSubtitle.text = "Chave API salva."
-                if (wasAwake && hasAudioPermission()) {
+                if (prevKeepListening && hasAudioPermission()) {
                     scheduleContinuousListen(350L)
                 }
             }
             .setNegativeButton("Cancelar") { _, _ ->
-                if (wasAwake && hasAudioPermission()) {
+                if (prevKeepListening && hasAudioPermission()) {
                     scheduleContinuousListen(350L)
                 }
             }
@@ -288,6 +296,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun wakeUpMax() {
         isAwake = true
+        shouldKeepListening = true
         pendingFlow = PendingFlow.NONE
         ensureBackgroundServiceStarted()
         updateUiMode()
@@ -300,6 +309,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun sleepMax() {
         isAwake = false
+        shouldKeepListening = false
         pendingFlow = PendingFlow.NONE
         autoSendWhatsAppPending = false
         mainHandler.removeCallbacksAndMessages(null)
@@ -311,7 +321,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun scheduleContinuousListen(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
-            if (!isFinishing && !isDestroyed && isAwake && !isSpeakingTts && hasAudioPermission()) {
+            if (!isFinishing && !isDestroyed && shouldKeepListening && !isSpeakingTts && hasAudioPermission()) {
                 startContinuousListening()
             }
         }, delayMs)
@@ -322,62 +332,69 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             requestAllPermissions()
             return
         }
+        if (!shouldKeepListening || isSpeakingTts || isListeningNow) return
+
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             tvSpokenSubtitle.text = "Reconhecimento de voz indisponível neste aparelho."
             return
         }
-        if (isListeningNow || isSpeakingTts) return
 
-        if (speechRecognizer == null) {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        isListeningNow = true
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListeningNow = true
+                    updateUiMode()
+                }
+
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    isListeningNow = false
+                }
+
+                override fun onError(error: Int) {
+                    isListeningNow = false
+                    if (shouldKeepListening && !isSpeakingTts) {
+                        scheduleContinuousListen(400L)
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    isListeningNow = false
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (text.isNotEmpty()) {
+                        onUserSpoke(text)
+                    } else if (shouldKeepListening && !isSpeakingTts) {
+                        scheduleContinuousListen(300L)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (partial.isNotEmpty()) {
                         if (isAwake) {
-                            tvModeLabel.text = getString(R.string.mode_awake)
-                        }
-                    }
-
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        isListeningNow = false
-                    }
-
-                    override fun onError(error: Int) {
-                        isListeningNow = false
-                        if (isAwake && !isSpeakingTts) {
-                            scheduleContinuousListen(450L)
-                        }
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        isListeningNow = false
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
-                        if (text.isNotEmpty()) {
-                            onUserSpoke(text)
-                        } else if (isAwake && !isSpeakingTts) {
-                            scheduleContinuousListen(350L)
-                        }
-                    }
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
-                        if (partial.isNotEmpty()) {
+                            tvSpokenSubtitle.text = partial
+                        } else if (partial.lowercase(Locale("pt", "BR")).contains("acorda")) {
                             tvSpokenSubtitle.text = partial
                         }
                     }
+                }
 
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
         }
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -391,7 +408,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
             isListeningNow = false
-            if (isAwake) {
+            if (shouldKeepListening) {
                 scheduleContinuousListen(600L)
             }
         }
@@ -402,8 +419,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         try {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
         } catch (_: Exception) {
         }
+        speechRecognizer = null
     }
 
     private fun isSleepCommand(normalized: String): Boolean {
@@ -415,21 +434,32 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             normalized.contains("ate depois")
     }
 
+    private fun isWakeCommand(normalized: String): Boolean {
+        return normalized.contains("acorda max") ||
+            normalized.contains("acorda, max") ||
+            normalized.contains("acorda")
+    }
+
     private fun onUserSpoke(rawText: String) {
-        tvSpokenSubtitle.text = rawText
         val normalized = rawText.lowercase(Locale("pt", "BR")).trim()
 
-        if (isSleepCommand(normalized)) {
+        if (isAwake && isSleepCommand(normalized)) {
+            tvSpokenSubtitle.text = rawText
             sleepMax()
             return
         }
 
         if (!isAwake) {
-            if (normalized.contains("acorda max") || normalized.contains("acorda, max") || normalized.contains("acorda")) {
+            if (isWakeCommand(normalized)) {
+                tvSpokenSubtitle.text = rawText
                 wakeUpMax()
+            } else if (shouldKeepListening) {
+                scheduleContinuousListen(250L)
             }
             return
         }
+
+        tvSpokenSubtitle.text = rawText
 
         if (pendingFlow != PendingFlow.NONE) {
             handlePendingFlow(rawText, normalized)
@@ -1100,7 +1130,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (ttsReady) {
             isSpeakingTts = true
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_speech")
-        } else if (isAwake) {
+        } else if (shouldKeepListening) {
             scheduleContinuousListen(350L)
         }
     }
