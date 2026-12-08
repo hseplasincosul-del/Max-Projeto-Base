@@ -1,6 +1,7 @@
 package com.max.app
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,8 +12,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -422,15 +425,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speakReply("Agora são $hora, Maxwell.")
             }
 
-            normalized.contains("clima") || normalized.contains("tempo") || normalized.contains("temperatura") -> {
+            normalized.contains("clima") || normalized.contains("tempo") || normalized.contains("temperatura") || normalized.contains("localização") || normalized.contains("localizacao") -> {
                 fetchWeather()
             }
 
-            normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("abrir camera") || normalized.contains("abrir câmera") -> {
+            normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("abrir camera") || normalized.contains("abrir câmera") || normalized == "camera" || normalized == "câmera" -> {
                 openCamera()
             }
 
-            normalized.contains("enviar mensagem") || normalized.contains("mandar mensagem") -> {
+            normalized.contains("ligação de vídeo") || normalized.contains("ligacao de video") || normalized.contains("chamada de vídeo") || normalized.contains("chamada de video") || normalized.contains("videochamada") -> {
+                startVideoCall()
+            }
+
+            normalized.startsWith("ligar para ") || normalized.startsWith("fazer ligação para ") || normalized.startsWith("fazer ligacao para ") || normalized.contains("ligação") || normalized.contains("ligacao") -> {
+                val target = normalized
+                    .removePrefix("fazer ligação para ")
+                    .removePrefix("fazer ligacao para ")
+                    .removePrefix("ligar para ")
+                    .removePrefix("ligar ")
+                    .trim()
+                startPhoneCall(target)
+            }
+
+            normalized.contains("enviar mensagem") || normalized.contains("mandar mensagem") || normalized.contains("mensagem no whatsapp") || normalized.contains("mensagem whatsapp") -> {
                 draftMsgType = "whatsapp"
                 draftMsgRecipientName = ""
                 draftMsgPhone = ""
@@ -439,12 +456,37 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 speakReply("Qual tipo de mensagem você quer enviar? WhatsApp ou SMS?")
             }
 
-            normalized.contains("enviar e-mail") || normalized.contains("enviar email") || normalized.contains("mandar email") -> {
+            normalized.contains("enviar e-mail") || normalized.contains("enviar email") || normalized.contains("mandar email") || normalized.contains("mandar e-mail") -> {
                 draftEmailTo = ""
                 draftEmailSubject = ""
                 draftEmailBody = ""
                 pendingFlow = PendingFlow.EMAIL_RECIPIENT
                 speakReply("Para quem você quer enviar o e-mail?")
+            }
+
+            (normalized.contains("tocar ") || normalized.contains("toca ")) && normalized.contains("spotify") -> {
+                playOnSpotify(normalized)
+            }
+
+            normalized.contains("excluir alarme") || normalized.contains("apagar alarme") || normalized.contains("remover alarme") -> {
+                speakReply("O Android não permite que um aplicativo exclua alarmes do sistema automaticamente. Vou abrir o relógio para você.")
+                openApp("relógio")
+            }
+
+            normalized.contains("colocar alarme") || normalized.contains("criar alarme") || normalized.contains("definir alarme") || normalized.startsWith("alarme ") -> {
+                setAlarmFromSpeech(normalized)
+            }
+
+            normalized.contains("print") || normalized.contains("captura de tela") || normalized.contains("capturar tela") -> {
+                speakReply("O Android bloqueia tirar print de tela por comando interno sem ação do sistema. Use os botões físicos do aparelho ou o menu rápido.")
+            }
+
+            normalized.contains("gravar tela") || normalized.contains("gravação de tela") || normalized.contains("gravacao de tela") -> {
+                speakReply("O Android exige confirmação do sistema para iniciar a gravação de tela. Vou abrir as configurações rápidas.")
+                try {
+                    startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+                } catch (_: Exception) {
+                }
             }
 
             normalized.startsWith("abrir ") -> {
@@ -460,21 +502,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             else -> {
+                val math = evaluateSimpleMath(normalized)
+                if (math != null) {
+                    val valueStr = if (math % 1.0 == 0.0) {
+                        math.toLong().toString()
+                    } else {
+                        String.format(Locale("pt", "BR"), "%.2f", math)
+                    }
+                    speakReply("O resultado é $valueStr.")
+                    return
+                }
+
                 val apiKey = getSavedApiKey()
                 if (apiKey.isNotEmpty()) {
                     askGemini(rawText, apiKey)
                 } else {
-                    val math = evaluateSimpleMath(normalized)
-                    if (math != null) {
-                        val valueStr = if (math % 1.0 == 0.0) {
-                            math.toLong().toString()
-                        } else {
-                            String.format(Locale("pt", "BR"), "%.2f", math)
-                        }
-                        speakReply("O resultado é $valueStr.")
-                    } else {
-                        speakReply("Configure sua chave API do Google no botão no canto superior direito para conversas completas.")
-                    }
+                    speakReply("Configure sua chave API do Google no botão no canto superior direito para conversas completas.")
                 }
             }
         }
@@ -532,6 +575,89 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             PendingFlow.NONE -> {}
+        }
+    }
+
+    private fun startPhoneCall(target: String) {
+        val digits = target.filter { it.isDigit() }
+        val number = if (digits.isNotEmpty()) digits else lookupPhone(target)?.filter { it.isDigit() }.orEmpty()
+        try {
+            val intent = if (number.isNotEmpty()) {
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
+            } else {
+                Intent(Intent.ACTION_DIAL)
+            }
+            startActivity(intent)
+            if (number.isNotEmpty()) {
+                speakReply("Abrindo ligação para $target.")
+            } else {
+                speakReply("Abrindo o discador telefônico.")
+            }
+        } catch (_: Exception) {
+            speakReply("Não foi possível abrir o aplicativo de ligação.")
+        }
+    }
+
+    private fun startVideoCall() {
+        try {
+            val waIntent = packageManager.getLaunchIntentForPackage("com.whatsapp")
+            if (waIntent != null) {
+                startActivity(waIntent)
+                speakReply("Abrindo o WhatsApp para ligação de vídeo.")
+            } else {
+                openApp("telefone")
+            }
+        } catch (_: Exception) {
+            speakReply("Não foi possível iniciar a chamada de vídeo.")
+        }
+    }
+
+    private fun playOnSpotify(command: String) {
+        val query = command
+            .replace("tocar", "")
+            .replace("toca", "")
+            .replace("no spotify", "")
+            .replace("spotify", "")
+            .trim()
+
+        try {
+            if (query.isNotEmpty()) {
+                val searchIntent = Intent(Intent.ACTION_MAIN).apply {
+                    action = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+                    setPackage("com.spotify.music")
+                    putExtra(SearchManager.QUERY, query)
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
+                }
+                startActivity(searchIntent)
+                speakReply("Buscando $query no Spotify.")
+            } else {
+                openApp("spotify")
+            }
+        } catch (_: Exception) {
+            openApp("spotify")
+        }
+    }
+
+    private fun setAlarmFromSpeech(command: String) {
+        val match = Regex("(\\d{1,2})(?:\\s*(?:e|:|horas?|h)\\s*(\\d{1,2}))?").find(command)
+        val hour = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val minute = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+
+        if (hour == null || hour !in 0..23 || minute !in 0..59) {
+            speakReply("Diga o horário do alarme, por exemplo: colocar alarme para 7 horas.")
+            return
+        }
+
+        try {
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(AlarmClock.EXTRA_MESSAGE, "Alarme Max")
+            }
+            startActivity(intent)
+            speakReply("Definindo alarme para ${String.format(Locale("pt", "BR"), "%02d:%02d", hour, minute)}.")
+        } catch (_: Exception) {
+            speakReply("Não foi possível configurar o alarme neste aparelho.")
         }
     }
 
