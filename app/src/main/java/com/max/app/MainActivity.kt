@@ -5,6 +5,7 @@ import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
@@ -300,6 +301,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun sleepMax() {
         isAwake = false
         pendingFlow = PendingFlow.NONE
+        autoSendWhatsAppPending = false
         mainHandler.removeCallbacksAndMessages(null)
         stopListening()
         updateUiMode()
@@ -404,17 +406,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun isSleepCommand(normalized: String): Boolean {
+        return normalized.contains("hora de dormir") ||
+            normalized == "dormir" ||
+            normalized == "tchau" ||
+            normalized.startsWith("tchau ") ||
+            normalized.contains("até depois") ||
+            normalized.contains("ate depois")
+    }
+
     private fun onUserSpoke(rawText: String) {
         tvSpokenSubtitle.text = rawText
         val normalized = rawText.lowercase(Locale("pt", "BR")).trim()
 
-        if (normalized.contains("hora de dormir") || normalized == "dormir") {
+        if (isSleepCommand(normalized)) {
             sleepMax()
             return
         }
 
         if (!isAwake) {
-            if (normalized.contains("acorda") || normalized.contains("max")) {
+            if (normalized.contains("acorda max") || normalized.contains("acorda, max") || normalized.contains("acorda")) {
                 wakeUpMax()
             }
             return
@@ -432,7 +443,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             normalized.contains("clima") || normalized.contains("tempo") || normalized.contains("temperatura") || normalized.contains("localização") || normalized.contains("localizacao") -> {
-                fetchWeather()
+                fetchWeatherAndLocation()
             }
 
             normalized.contains("tirar foto") || normalized.contains("tira foto") || normalized.contains("abrir camera") || normalized.contains("abrir câmera") || normalized == "camera" || normalized == "câmera" -> {
@@ -538,7 +549,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             PendingFlow.MSG_RECIPIENT -> {
-                draftMsgRecipientName = rawText.trim()
+                val cleanedRecipient = normalized
+                    .removePrefix("para ")
+                    .trim()
+                draftMsgRecipientName = if (cleanedRecipient.isNotEmpty()) cleanedRecipient else rawText.trim()
                 draftMsgPhone = lookupPhone(draftMsgRecipientName) ?: rawText.filter { it.isDigit() }
                 pendingFlow = PendingFlow.MSG_BODY
                 speakReply("O que você quer dizer para $draftMsgRecipientName?")
@@ -556,6 +570,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     sendMessageIntent()
                 } else if (normalized.contains("cancelar") || normalized == "não" || normalized == "nao") {
                     pendingFlow = PendingFlow.NONE
+                    autoSendWhatsAppPending = false
                     speakReply("Mensagem cancelada.")
                 } else {
                     speakReply("Diga enviar mensagem para confirmar ou cancelar para desistir.")
@@ -778,7 +793,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return sb.toString().ifEmpty { null }
     }
 
-    private fun fetchWeather() {
+    private fun resolveCityAndNeighborhood(lat: Double, lon: Double): Pair<String?, String?> {
+        return try {
+            @Suppress("DEPRECATION")
+            val geocoder = Geocoder(this, Locale("pt", "BR"))
+            @Suppress("DEPRECATION")
+            val addresses = geocoder.getFromLocation(lat, lon, 1)
+            val addr = addresses?.firstOrNull()
+            val neighborhood = addr?.subLocality?.trim()?.takeIf { it.isNotEmpty() }
+            val city = (addr?.locality ?: addr?.subAdminArea)?.trim()?.takeIf { it.isNotEmpty() }
+            city to neighborhood
+        } catch (_: Exception) {
+            null to null
+        }
+    }
+
+    private fun fetchWeatherAndLocation() {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) {
@@ -802,6 +832,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val lon = bestLocation?.longitude ?: -48.8487
 
         ioExecutor.execute {
+            val (city, neighborhood) = resolveCityAndNeighborhood(lat, lon)
+            val locationPhrase = when {
+                city != null && neighborhood != null -> "em $city, bairro $neighborhood"
+                city != null -> "em $city"
+                neighborhood != null -> "no bairro $neighborhood"
+                else -> "na sua localização atual"
+            }
+
             try {
                 val url = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code&timezone=auto")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -823,13 +861,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     else -> "tempo estável"
                 }
                 val msg = if (!temp.isNaN()) {
-                    "Agora está $cond, com ${String.format(Locale("pt", "BR"), "%.1f", temp)} graus na sua localização."
+                    "Você está $locationPhrase. Agora está $cond, com ${String.format(Locale("pt", "BR"), "%.1f", temp)} graus."
                 } else {
-                    "Não consegui obter a temperatura agora."
+                    "Você está $locationPhrase, mas não consegui obter a temperatura agora."
                 }
                 mainHandler.post { speakReply(msg) }
             } catch (_: Exception) {
-                mainHandler.post { speakReply("Não consegui consultar o clima agora.") }
+                mainHandler.post { speakReply("Você está $locationPhrase, mas não consegui consultar o clima agora.") }
             }
         }
     }
@@ -853,27 +891,51 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun sendMessageIntent() {
         try {
-            val intent = if (draftMsgType == "sms") {
-                Intent(Intent.ACTION_SENDTO).apply {
+            if (draftMsgType == "sms") {
+                autoSendWhatsAppPending = false
+                val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
                     data = Uri.parse("smsto:$draftMsgPhone")
                     putExtra("sms_body", draftMsgText)
                 }
+                startActivity(smsIntent)
+                speakReply("Abrindo SMS com a mensagem.")
+                return
+            }
+
+            autoSendWhatsAppPending = true
+            val digits = draftMsgPhone.filter { it.isDigit() }
+            val intent = if (digits.isNotEmpty()) {
+                Intent(Intent.ACTION_VIEW).apply {
+                    data = Uri.parse("https://wa.me/$digits?text=${Uri.encode(draftMsgText)}")
+                    setPackage("com.whatsapp")
+                }
             } else {
-                val digits = draftMsgPhone.filter { it.isDigit() }
-                if (digits.isNotEmpty()) {
-                    Intent(Intent.ACTION_VIEW).apply {
-                        data = Uri.parse("https://wa.me/$digits?text=${Uri.encode(draftMsgText)}")
-                    }
-                } else {
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, draftMsgText)
-                    }
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, draftMsgText)
+                    setPackage("com.whatsapp")
                 }
             }
-            startActivity(intent)
-            speakReply("Abrindo ${draftMsgType.uppercase(Locale.ROOT)} com a mensagem.")
+
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, draftMsgText)
+                }
+                startActivity(fallback)
+            }
+
+            mainHandler.postDelayed({
+                if (autoSendWhatsAppPending && !MaxAccessibilityService.isRunning) {
+                    autoSendWhatsAppPending = false
+                }
+            }, 4000L)
+
+            speakReply("Enviando mensagem no WhatsApp.")
         } catch (_: Exception) {
+            autoSendWhatsAppPending = false
             speakReply("Não foi possível abrir o aplicativo de mensagem.")
         }
     }
@@ -1055,5 +1117,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     companion object {
         @Volatile
         var isAwake: Boolean = false
+
+        @Volatile
+        var autoSendWhatsAppPending: Boolean = false
     }
 }
