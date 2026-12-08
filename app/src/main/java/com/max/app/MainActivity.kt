@@ -395,6 +395,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         autoSendWhatsAppPending = false
         autoSendEmailPending = false
         autoPlaySpotifyPending = false
+        autoWhatsAppCallPending = false
         mainHandler.removeCallbacksAndMessages(null)
         stopActivityListening()
         MaxBackgroundService.instance?.stopServiceListening()
@@ -814,11 +815,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                     if (useFrontCamera) {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_FRONT)
-                        putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                        putExtra("android.intent.extras.CAMERA_FACING", 1)
                         putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
                     } else {
                         putExtra("android.intent.extras.CAMERA_FACING", CameraCharacteristics.LENS_FACING_BACK)
-                        putExtra("android.intent.extras.LENS_FACING_BACK", 0)
+                        putExtra("android.intent.extras.CAMERA_FACING", 0)
                         putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
                     }
                 }
@@ -853,6 +854,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val digits = lookupPhone(contactName)?.filter { it.isDigit() }.orEmpty()
         recordContactPreference(contactName, if (isVideo) "whatsapp_video" else "whatsapp_voz")
         recordExperience("Iniciou ligação de ${if (isVideo) "vídeo" else "voz"} no WhatsApp para $contactName")
+        autoWhatsAppCallPending = true
 
         try {
             val intent = if (digits.isNotEmpty()) {
@@ -866,14 +868,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (intent != null) {
                 startActivity(intent)
             }
+            MaxAccessibilityService.instance?.scheduleWhatsAppCallClick(isVideo, 900L)
+            mainHandler.postDelayed({
+                autoWhatsAppCallPending = false
+            }, 6500L)
+
             speakReply(
                 if (isVideo) {
-                    "Abrindo o WhatsApp para ligação de vídeo com $contactName. Selecione ou confirme a chamada de vídeo."
+                    "Abrindo o WhatsApp para ligação de vídeo com $contactName."
                 } else {
                     "Abrindo o WhatsApp para ligar para $contactName."
                 }
             )
         } catch (_: Exception) {
+            autoWhatsAppCallPending = false
             speakReply("Não foi possível abrir o WhatsApp para a ligação.")
         }
     }
@@ -898,9 +906,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun dispatchMediaPlayKey() {
+    private fun dispatchMediaPlayKeyOnce() {
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (audioManager.isMusicActive) return
             val now = SystemClock.uptimeMillis()
             val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
             val upEvent = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
@@ -947,9 +956,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             startActivity(searchIntent)
 
-            mainHandler.postDelayed({ dispatchMediaPlayKey() }, 1400L)
-            mainHandler.postDelayed({ dispatchMediaPlayKey() }, 2800L)
-            MaxAccessibilityService.instance?.scheduleSpotifyPlayClick(1200L)
+            mainHandler.postDelayed({
+                if (autoPlaySpotifyPending) {
+                    dispatchMediaPlayKeyOnce()
+                }
+            }, 1800L)
+
+            MaxAccessibilityService.instance?.scheduleSpotifyPlayClick(1500L)
+
+            mainHandler.postDelayed({
+                autoPlaySpotifyPending = false
+            }, 4500L)
 
             val reply = when {
                 isPlaylist && artistName.isNotEmpty() -> "Buscando e tocando a playlist $itemName de $artistName no Spotify."
@@ -1227,13 +1244,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startActivity(fallback)
             }
 
-            MaxAccessibilityService.instance?.scheduleWhatsAppClick(1200L)
+            MaxAccessibilityService.instance?.scheduleWhatsAppClick(1400L)
 
             mainHandler.postDelayed({
                 if (autoSendWhatsAppPending && !MaxAccessibilityService.isRunning) {
                     autoSendWhatsAppPending = false
                 }
-            }, 7500L)
+            }, 9000L)
 
             speakReply("Coloquei a mensagem no WhatsApp e vou apertar enviar.")
         } catch (_: Exception) {
@@ -1452,6 +1469,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         @Volatile
         var autoPlaySpotifyPending: Boolean = false
+
+        @Volatile
+        var autoWhatsAppCallPending: Boolean = false
 
         @Volatile
         private var activeActivity: MainActivity? = null
