@@ -13,54 +13,40 @@ import androidx.core.app.NotificationCompat
 
 class MaxBackgroundService : Service() {
 
-    companion object {
-        private const val CHANNEL_ID = "max_background_channel"
-        private const val NOTIFICATION_ID = 1001
-
-        fun start(context: Context) {
-            val intent = Intent(context, MaxBackgroundService::class.java)
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        fun stop(context: Context) {
-            val intent = Intent(context, MaxBackgroundService::class.java)
-            try {
-                context.stopService(intent)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isRunning = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            createNotificationChannel()
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Max Assistente",
+                getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantém o serviço auxiliar do Max ativo em segundo plano."
+                description = getString(R.string.notification_channel_desc)
             }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            manager?.createNotificationChannel(channel)
+            manager.createNotificationChannel(channel)
         }
     }
 
@@ -68,19 +54,23 @@ class MaxBackgroundService : Service() {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Max")
-            .setContentText("Assistente ativo em segundo plano")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_running_text))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "max_background_service_channel"
+        const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var isRunning: Boolean = false
     }
 }
