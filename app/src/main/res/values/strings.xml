@@ -1,17 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Max</string>
-    <string name="max_panel_title">MAX ASSISTENTE</string>
-    <string name="status_initial">Escuta: Dormindo | Serviço: Parado | Acessibilidade: Inativa</string>
-    <string name="status_detail">Escuta: %1$s | Serviço: %2$s | Acessibilidade: %3$s</string>
-    <string name="last_command_default">Último comando: nenhum</string>
-    <string name="response_default">Diga \"Acorda, Max\" para ativar a escuta ou \"Hora de dormir\" para desligar.</string>
-    <string name="btn_wake_max">Acorda, Max</string>
-    <string name="btn_sleep_max">Hora de dormir</string>
-    <string name="btn_listen_now">Falar comando agora</string>
-    <string name="btn_permissions">Solicitar permissões</string>
-    <string name="btn_accessibility">Acessibilidade</string>
-    <string name="notification_channel_name">Max Assistente</string>
-    <string name="notification_channel_desc">Mantém o Max ativo em primeiro e segundo plano</string>
-    <string name="notification_text">Max em execução (%1$s)</string>
+    <string name="btn_api_key_desc">Configurar chave API do Google</string>
+    <string name="mode_sleeping">DORMINDO</string>
+    <string name="mode_awake">ESCUTA ATIVA</string>
+    <string name="hint_wake">Diga \"Acorda\" ou toque no centro para falar</string>
+    <string name="notification_channel_name">Max</string>
+    <string name="notification_channel_desc">Serviço do assistente Max</string>
+    <string name="notification_text">Max — %1$s</string>
 </resources>
