@@ -16,6 +16,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -39,13 +40,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var tvStatus: TextView
     private lateinit var viewOrb: View
+    private lateinit var ringOuter: View
+    private lateinit var ringInner: View
+    private lateinit var orbGlowPulse: View
     private lateinit var btnSettings: TextView
     private lateinit var panelSettings: LinearLayout
     private lateinit var btnToggleListen: Button
     private var etApiKey: EditText? = null
     private var btnSaveKey: Button? = null
 
-    private var idleAnimator: ObjectAnimator? = null
+    private var rotateOuterAnimator: ObjectAnimator? = null
+    private var rotateInnerAnimator: ObjectAnimator? = null
+    private var pulseAnimator: ObjectAnimator? = null
+
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
     private var isSpeaking = false
@@ -70,13 +77,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         tvStatus = findViewById(R.id.tvStatus)
         viewOrb = findViewById(R.id.viewOrb)
+        ringOuter = findViewById(R.id.ringOuter)
+        ringInner = findViewById(R.id.ringInner)
+        orbGlowPulse = findViewById(R.id.orbGlowPulse)
         btnSettings = findViewById(R.id.btnSettings)
         panelSettings = findViewById(R.id.panelSettings)
         btnToggleListen = findViewById(R.id.btnToggleListen)
         etApiKey = findViewById(R.id.etApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
-        startOrbIdleAnimation()
+        startPortalAnimations()
         tts = TextToSpeech(this, this)
 
         val savedKey = getSavedApiKey()
@@ -114,13 +124,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         checkAudioPermissionAndStart()
     }
 
-    private fun startOrbIdleAnimation() {
-        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.94f, 1.06f)
-        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.94f, 1.06f)
-        val alpha = PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 1.0f)
+    private fun startPortalAnimations() {
+        rotateOuterAnimator = ObjectAnimator.ofFloat(ringOuter, View.ROTATION, 0f, 360f).apply {
+            duration = 24000
+            repeatCount = ObjectAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            start()
+        }
 
-        idleAnimator = ObjectAnimator.ofPropertyValuesHolder(viewOrb, scaleX, scaleY, alpha).apply {
-            duration = 1600
+        rotateInnerAnimator = ObjectAnimator.ofFloat(ringInner, View.ROTATION, 0f, -360f).apply {
+            duration = 16000
+            repeatCount = ObjectAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            start()
+        }
+
+        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.92f, 1.08f)
+        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.92f, 1.08f)
+        val alpha = PropertyValuesHolder.ofFloat(View.ALPHA, 0.2f, 0.5f)
+
+        pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(orbGlowPulse, scaleX, scaleY, alpha).apply {
+            duration = 2200
             repeatCount = ObjectAnimator.INFINITE
             repeatMode = ObjectAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
@@ -133,14 +157,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             isListeningEnabled = false
             btnToggleListen.text = "Retomar escuta"
             stopContinuousListening()
-            idleAnimator?.pause()
-            viewOrb.alpha = 0.35f
-            tvStatus.text = "Escuta pausada (toque na esfera para ativar)"
+            rotateOuterAnimator?.pause()
+            rotateInnerAnimator?.pause()
+            pulseAnimator?.pause()
+            viewOrb.alpha = 0.25f
+            ringOuter.alpha = 0.3f
+            ringInner.alpha = 0.25f
+            tvStatus.text = "Escuta pausada (toque no portal para ativar)"
         } else {
             isListeningEnabled = true
             btnToggleListen.text = "Pausar escuta"
             viewOrb.alpha = 1.0f
-            idleAnimator?.resume()
+            ringOuter.alpha = 1.0f
+            ringInner.alpha = 0.75f
+            rotateOuterAnimator?.resume()
+            rotateInnerAnimator?.resume()
+            pulseAnimator?.resume()
             tvStatus.text = "Ouvindo..."
             scheduleNextListen(180L)
         }
@@ -237,9 +269,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 override fun onRmsChanged(rmsdB: Float) {
                     if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-                        val boost = 1.0f + (rmsdB.coerceIn(0f, 10f) * 0.025f)
+                        val boost = 1.0f + (rmsdB.coerceIn(0f, 12f) * 0.035f)
                         viewOrb.scaleX = boost
                         viewOrb.scaleY = boost
+                        orbGlowPulse.scaleX = boost * 1.2f
+                        orbGlowPulse.scaleY = boost * 1.2f
                     }
                 }
 
@@ -249,12 +283,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     isRecognizing = false
                     viewOrb.scaleX = 1.0f
                     viewOrb.scaleY = 1.0f
+                    orbGlowPulse.scaleX = 1.0f
+                    orbGlowPulse.scaleY = 1.0f
                 }
 
                 override fun onError(error: Int) {
                     isRecognizing = false
                     viewOrb.scaleX = 1.0f
                     viewOrb.scaleY = 1.0f
+                    orbGlowPulse.scaleX = 1.0f
+                    orbGlowPulse.scaleY = 1.0f
                     if (isListeningEnabled && !isSpeaking && !isBusyRequest && !handledCurrentUtterance) {
                         val delay = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH,
@@ -270,6 +308,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     isRecognizing = false
                     viewOrb.scaleX = 1.0f
                     viewOrb.scaleY = 1.0f
+                    orbGlowPulse.scaleX = 1.0f
+                    orbGlowPulse.scaleY = 1.0f
                     if (handledCurrentUtterance) return
 
                     val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
@@ -481,66 +521,4 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         isBusyRequest = false
                         speakAndShow("${greetingPrefix}Falha na API ($code).")
                     }
-                    return@Thread
-                }
-
-                val json = JSONObject(responseText)
-                val answer = json
-                    .optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-                    .replace(Regex("[*#_`]+"), "")
-                    .trim()
-
-                val finalText = if (answer.isNotBlank()) "$greetingPrefix$answer" else "${greetingPrefix}Sem resposta."
-
-                runOnUiThread {
-                    isBusyRequest = false
-                    speakAndShow(finalText)
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    isBusyRequest = false
-                    speakAndShow("${greetingPrefix}Erro de rede: ${e.localizedMessage ?: "falha na conexão"}")
-                }
-            }
-        }.start()
-    }
-
-    private fun speakAndShow(text: String) {
-        tvStatus.text = text
-        if (isTtsReady) {
-            isSpeaking = true
-            stopContinuousListening()
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "max_utterance")
-        } else if (isListeningEnabled && !isBusyRequest) {
-            scheduleNextListen(250L)
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        stopContinuousListening()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (isListeningEnabled && !isSpeaking && !isBusyRequest) {
-            scheduleNextListen(250L)
-        }
-    }
-
-    override fun onDestroy() {
-        idleAnimator?.cancel()
-        stopContinuousListening()
-        speechRecognizer?.destroy()
-        speechRecognizer = null
-        tts?.stop()
-        tts?.shutdown()
-        super.onDestroy()
-    }
-}
+                    return@
